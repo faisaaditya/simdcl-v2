@@ -1,0 +1,142 @@
+"""Dual-view model: Transformer (SASRec-style) + SR-GNN (notebook cells 5 and 10).
+
+Faithful port: B4 (last_nonzero assumes right padding) and B1 (forward_gnn uses the
+position-indexed legacy graph) are still present. Fixed in T3 and T4.
+Attribute names match the notebook so state_dict keys are identical.
+"""
+
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch import Tensor
+
+from simdcl.config import Config
+from simdcl.graph import batch_graph
+
+
+def last_nonzero(hidden: Tensor, seq: Tensor) -> Tensor:
+    """hidden [B, L, D], seq [B, L] (0 = PAD) -> [B, D]. Legacy: index = count(nonzero) - 1."""
+    B, L, D = hidden.size()
+    mask = (seq != 0).long()
+    idx = mask.sum(dim=1) - 1
+    idx = idx.clamp(min=0)
+    idx = idx.view(B, 1, 1).expand(-1, 1, D)
+    return hidden.gather(1, idx).squeeze(1)
+
+
+class TransformerEncoder(nn.Module):
+    """= PaperTransformerEncoder."""
+
+    def __init__(self, d_model=64, n_heads=4, n_layers=2, dropout=0.1):
+        super().__init__()
+        layer = nn.TransformerEncoderLayer(
+            d_model, n_heads, dim_feedforward=d_model * 4,
+            dropout=dropout, batch_first=True, activation="gelu",
+        )
+        self.encoder = nn.TransformerEncoder(layer, num_layers=n_layers)
+
+    def forward(self, x, src_key_padding_mask=None):
+        return self.encoder(x, src_key_padding_mask=src_key_padding_mask)
+
+
+class SRGNN(nn.Module):
+    """= PaperGNN (GNNCell unchanged)."""
+
+    def __init__(self, embedding_size, step=1):
+        super().__init__()
+        self.step = step
+        self.embedding_size = embedding_size
+        self.input_size = embedding_size * 2
+        self.gate_size = embedding_size * 3
+        self.w_ih = nn.Parameter(torch.Tensor(self.gate_size, self.input_size))
+        self.w_hh = nn.Parameter(torch.Tensor(self.gate_size, self.embedding_size))
+        self.b_ih = nn.Parameter(torch.Tensor(self.gate_size))
+        self.b_hh = nn.Parameter(torch.Tensor(self.gate_size))
+        self.linear_edge_in = nn.Linear(self.embedding_size, self.embedding_size, bias=True)
+        self.linear_edge_out = nn.Linear(self.embedding_size, self.embedding_size, bias=True)
+        self._reset_parameters()
+
+    def _reset_parameters(self):
+        stdv = 1.0 / math.sqrt(self.embedding_size)
+        for p in self.parameters():
+            p.data.uniform_(-stdv, stdv)
+
+    def GNNCell(self, A, hidden):
+        B, L, D = hidden.size()
+        A_in = A[:, :, :L]
+        A_out = A[:, :, L:2 * L]
+        hidden_in = torch.bmm(A_in, self.linear_edge_in(hidden))
+        hidden_out = torch.bmm(A_out, self.linear_edge_out(hidden))
+        inputs = torch.cat([hidden_in, hidden_out], dim=2)
+        gi = F.linear(inputs, self.w_ih, self.b_ih)
+        gh = F.linear(hidden, self.w_hh, self.b_hh)
+        i_r, i_i, i_n = gi.chunk(3, dim=2)
+        h_r, h_i, h_n = gh.chunk(3, dim=2)
+        reset_gate = torch.sigmoid(i_r + h_r)
+        input_gate = torch.sigmoid(i_i + h_i)
+        new_gate = torch.tanh(i_n + reset_gate * h_n)
+        return (1 - input_gate) * hidden + input_gate * new_gate
+
+    def forward(self, A, hidden):
+        for _ in range(self.step):
+            hidden = self.GNNCell(A, hidden)
+        return hidden
+
+
+class SimDCLDualView(nn.Module):
+    """= SimDCLPaper. n_items is passed by the caller (item_idx.max() + 1)."""
+
+    def __init__(self, n_items: int, cfg: Config):
+        super().__init__()
+        self.n_items = n_items
+        self.seq_len = cfg.seq_len
+        self.d_model = cfg.d_model
+        self.item_emb = nn.Embedding(n_items, cfg.d_model, padding_idx=0)
+        self.pos_emb = nn.Embedding(cfg.seq_len, cfg.d_model)
+        self.trm = TransformerEncoder(cfg.d_model, cfg.n_heads, cfg.n_layers, cfg.dropout)
+        self.gnn = SRGNN(cfg.d_model, step=cfg.gnn_step)
+        self.combine = nn.Linear(cfg.d_model * 2, cfg.d_model)
+        self.dropout = nn.Dropout(cfg.dropout)
+        self._init_weights()
+
+    def _init_weights(self):
+        std = 0.02
+        nn.init.normal_(self.item_emb.weight, mean=0.0, std=std)
+        nn.init.normal_(self.pos_emb.weight, mean=0.0, std=std)
+        nn.init.xavier_uniform_(self.combine.weight)
+        if self.combine.bias is not None:
+            nn.init.zeros_(self.combine.bias)
+
+    def encode_trm_from_emb(self, emb: Tensor, seq: Tensor) -> Tensor:
+        """Item embeddings [B, L, D] -> TRM representation [B, D] (legacy forward_trm body)."""
+        B, L = seq.size()
+        pos_ids = torch.arange(L, device=seq.device).unsqueeze(0).expand(B, -1)
+        x = emb + self.pos_emb(pos_ids)
+        pad_mask = seq == 0  # True for PAD
+        x = self.dropout(x)
+        out = self.trm(x, src_key_padding_mask=pad_mask)
+        return last_nonzero(out, seq)
+
+    def forward_trm(self, seq: Tensor) -> Tensor:
+        return self.encode_trm_from_emb(self.item_emb(seq), seq)
+
+    def forward_gnn(self, seq: Tensor) -> Tensor:
+        items_emb = self.item_emb(seq)
+        A = batch_graph(seq)
+        hidden = self.gnn(A, items_emb)
+        return last_nonzero(hidden, seq)
+
+    def forward(self, seq: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        trm_out = self.forward_trm(seq)
+        gnn_out = self.forward_gnn(seq)
+        combined = torch.cat([trm_out, gnn_out], dim=1)
+        combined = F.relu(self.combine(combined))
+        return combined, trm_out, gnn_out
+
+    def rec_logits(self, seq_repr: Tensor) -> Tensor:
+        """Scores for all items; PAD (index 0) is masked to -1e4."""
+        logits = torch.matmul(seq_repr, self.item_emb.weight.t())
+        logits[:, 0] = -1e4
+        return logits

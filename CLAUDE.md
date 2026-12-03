@@ -20,7 +20,7 @@ Spesifikasi lengkap: `SPEC-V2.md`. Kode asli (jangan diubah): `legacy/fullcodesk
 ## Cara kerja
 
 - TDD untuk setiap bug di SPEC §3–4: tulis tes yang **gagal** pada perilaku lama, baru perbaiki.
-- Urutan: B1 → B2 → B3 → S1–S7 → runner eksperimen → dokumentasi.
+- Urutan: B4 → B1 → B2 → B3 → S1–S7 → runner eksperimen → dokumentasi (B4 ditemukan saat perencanaan; lihat PLAN D13).
 - Tes: `pytest -q` (cepat, CPU, data sintetis kecil). Coverage: `pytest --cov=src`.
 - Training panjang dijalankan di latar belakang: `nohup python scripts/run_experiment.py ... > results/<nama>.log 2>&1 &`. Jangan menjalankan matriks eksperimen penuh tanpa diminta.
 - GPU 8 GB: jika OOM, laporkan angka memori; jangan ubah batch size diam-diam.

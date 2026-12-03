@@ -12,6 +12,22 @@ Every behavior change gets an entry here (CLAUDE.md rule 5).
   (B1, B4, S3 are fixed in later commits). Model attribute names are kept, so `state_dict`
   keys match the notebook. `load_interactions` returns only `user_idx, item_idx, timestamp`
   and no longer prints; `n_items` is passed by the caller.
+- Port contrastive/augment/evaluate/train from the notebook (`contrastive.py`, `augment.py`,
+  `evaluate.py`, `train.py`; cells 4, 11–16). Behavior is unchanged, **bugs included**
+  (B2, B3, S1, S2, S4 are fixed in later commits). `evaluate_fullsort` additionally returns
+  per-user rank / NDCG (`per_user_test.csv`).
+- **S5:** Removed `!pip install`, Google Drive autosave, `set_per_process_memory_fraction(0.8)`,
+  `torch.cuda.empty_cache()` every 50 batches. TF32/`cudnn.benchmark` are kept as config
+  `allow_tf32`/`cudnn_benchmark` (default True = notebook). Each epoch records `epoch_time`
+  and `max_mem_alloc`.
+- **S6:** Hyperparameter overrides through `globals()` replaced by a frozen `Config` dataclass
+  + `configs/base.json`; `config.json` in the output = the config actually used.
+- **S7:** Test split evaluated once per run (the notebook evaluated it in
+  `run_paper_training_q1` and again in `run_single_experiment`).
+- **D7:** AMP autocast is off on CPU (the notebook ran `autocast(device_type=DEVICE.type)`
+  unconditionally, i.e. bf16 autocast on CPU). CUDA behavior is unchanged.
+- `metrics.csv` no longer has the notebook's `config` column (JSON per row); the config is in
+  `config.json` next to it.
 
 #### Hyperparameters (`configs/base.json`)
 

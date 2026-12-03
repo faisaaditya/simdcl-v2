@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 
 import pytest
+import torch
 
 from simdcl.config import Config
+from simdcl.train import run_training
 
 BASE_JSON = Path(__file__).resolve().parents[1] / "configs" / "base.json"
 
@@ -13,6 +15,7 @@ SINGLE_DA_METHOD = ("nd",)
 SINGLE_TOPK = (10,)
 
 UNKNOWN_FIELD = "not_a_field"
+OVERRIDDEN_TAU = 0.3
 
 # Tabel 4.2 of the thesis (PLAN D6) — spot-check values
 THESIS_SEQ_LEN = 20
@@ -69,3 +72,15 @@ def test_from_json_rejects_unknown_key(tmp_path):
     # Act / Assert
     with pytest.raises(ValueError, match=UNKNOWN_FIELD):
         Config.from_json(path)
+
+
+def test_run_training_saves_used_config(inter_file, tiny_cfg, tmp_path):
+    # Arrange
+    cfg = tiny_cfg.with_overrides(tau=OVERRIDDEN_TAU, epochs=1)
+    out_dir = tmp_path / "run"
+
+    # Act
+    run_training(cfg, inter_file, out_dir, torch.device("cpu"))
+
+    # Assert
+    assert Config.from_json(out_dir / "config.json") == cfg

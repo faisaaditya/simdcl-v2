@@ -73,6 +73,30 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Fixed
 
+- **S3** — `load_interactions` used the python-engine sniffer (`sep=None`) with a
+  `delim_whitespace=True` fallback. The sniffer parses the datasets correctly but is slow, and
+  the fallback is dead code that raises `TypeError` in pandas 3, so any sniffer failure crashed
+  loading. Now `pd.read_csv(path, sep="\t")` (RecBole format, PLAN D11). **Deviation from
+  SPEC §4 S3** (`sep=r"\s+"`): that fails on `steam.inter` with
+  `ParserError: Expected 11 fields in line 25, saw 13` (fields contain spaces); re-checked
+  2026-12-04. Column detection, reindexing and the `debug` subset are unchanged; no filtering
+  was added.
+
+  Dataset check (one run of `load_interactions` on the T9 code, 2026-12-04; 3.3 s and 0.9 GB
+  peak RSS for all three; yelp not loaded):
+
+  | Dataset | users | items | inter | `user_idx.max()+1` | `item_idx.max()+1` | Tabel 3.1 (user / item / inter) |
+  |---|---|---|---|---|---|---|
+  | ml-1m | 6040 | 3706 | 1000209 | 6040 | 3707 | 6041 / 3707 / 1000209 |
+  | lfm1b-tracks | 5358 | 6629 | 845942 | 5358 | 6630 | 5359 / 6630 / 845942 |
+  | steam | 26247 | 9327 | 341270 | 26247 | 9328 | 26248 / 9328 / 341270 |
+
+  Conclusion on the "+1 because of PAD" hypothesis: interactions match exactly. Items:
+  **confirmed** — Tabel 3.1 = unique items + 1 = `item_idx.max()+1`, i.e. it counts PAD
+  (index 0). Users: Tabel 3.1 is also unique users + 1 for all three datasets, but this loader
+  has no PAD user (`user_idx` is 0-based, `user_idx.max()+1` = unique users), so the user +1
+  is **not explained by this code**; a counting convention that reserves id 0 for users too
+  (as RecBole does) would explain it, but that is not verified.
 - **S2** — `crop` and `reorder` built `items + pad` (right padding), while the rest of the
   pipeline (`last_nonzero`, the TRM padding mask, the session graph) assumes left padding.
   Example: crop of `[0,0,3,4,5]` keeping `[3,4]` gave `[3,4,0,0,0]`, now `[0,0,0,3,4]`. Now

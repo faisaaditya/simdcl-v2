@@ -1,7 +1,7 @@
 """Data loading and splitting (notebook cell 5).
 
-Faithful port: S3 is still present (python-engine sniffer + delim_whitespace fallback,
-which pandas 3 rejects). Fixed in T9.
+S3 fixed (T9): .inter files are read as tab-separated (RecBole format, PLAN D11), without the
+notebook's python-engine sniffer and its pandas-3-incompatible whitespace fallback.
 """
 
 from pathlib import Path
@@ -17,10 +17,7 @@ DEBUG_MAX_INTERACTIONS = 20000
 
 def load_interactions(path: Path, debug: bool = False) -> pd.DataFrame:
     """Return columns user_idx, item_idx (PAD=0, items 1..N), timestamp, sorted by (user_idx, timestamp)."""
-    try:
-        df = pd.read_csv(path, sep=None, engine="python")
-    except Exception:
-        df = pd.read_csv(path, delim_whitespace=True, header=0)
+    df = pd.read_csv(path, sep="\t")  # RecBole format (S3, PLAN D11)
 
     df.columns = [c.strip().lower().replace(":", "").replace("-", "_") for c in df.columns]
     user_col = next((c for c in df.columns if "user" in c), None)

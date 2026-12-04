@@ -15,8 +15,6 @@ FORBIDDEN = re.compile(
     r"pip install|/mnt/c|C:\\|set_per_process_memory_fraction|delim_whitespace"
     r"|globals\(\)|google\.colab|drive\.mount|DRIVE_SAVE"
 )
-# Single allowance: the legacy S3 fallback stays in data.py until T9 removes it.
-ALLOWED_UNTIL_T9 = {("data.py", "delim_whitespace")}
 
 
 @pytest.fixture
@@ -64,7 +62,6 @@ def test_no_forbidden_patterns():
         for f in files
         for lineno, line in enumerate(f.read_text().splitlines(), start=1)
         for m in FORBIDDEN.finditer(line)
-        if (f.name, m.group(0)) not in ALLOWED_UNTIL_T9
     ]
 
     # Assert

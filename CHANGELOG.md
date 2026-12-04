@@ -73,6 +73,10 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Fixed
 
+- **B2** — `goaa` (GOAA) called `model.eval()` and never restored the mode. Because
+  `run_training` calls `model.train()` only at the start of each epoch, every batch after the
+  first one in an epoch ran with dropout off. `goaa` now saves `model.training` and restores
+  it in a `try/finally`, so the mode is restored also when GOAA raises.
 - **B1** — the GNN branch did not use the graph structure: `A` rows were indexed by unique
   node while `hidden` was indexed by sequence position (left-padded), and `A_in` was not
   transposed, so the last item's node never received messages. Example `[0,0,1,2,3]`: the old

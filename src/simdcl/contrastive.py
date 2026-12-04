@@ -1,7 +1,6 @@
 """Debiasing (AQF) and contrastive learning (notebook cell 11).
 
-Faithful port: bugs still present —
-  B2: goaa() calls model.eval() and never restores the mode (fixed in T5);
+B2 fixed (T5). Faithful port otherwise: bugs still present —
   B3: alpha_pos is computed but unused, and alpha_neg also covers the positive pair
       on the diagonal of alpha_mat[:B, B:] (fixed in T6);
   S1: goaa() runs model.trm without a padding mask (fixed in T7).
@@ -58,23 +57,28 @@ def projected_adv_update(opt_emb: Tensor, grad: Tensor, base_emb: Tensor,
 
 def goaa(model, original_seq: Tensor, augmented_seq: Tensor,
          steps: int, lr: float, eps: float) -> Tensor:
-    """= gradient_optimization_embedding (GOAA). Legacy: B2 and S1 present."""
+    """= gradient_optimization_embedding (GOAA). Runs in eval mode and restores the caller's
+    mode afterwards, also on error (B2). Legacy: S1 present."""
+    was_training = model.training
     model.eval()
-    with torch.no_grad():
-        base_emb = model.item_emb(augmented_seq)  # start point
-        original_repr = model.forward_trm(original_seq)  # anchor
-    optimized = base_emb.clone().detach().requires_grad_(True)
-    B, L, _ = optimized.shape
-    pos_ids = torch.arange(L, device=optimized.device).unsqueeze(0).expand(B, -1)
-    for _ in range(steps):
-        x_opt = optimized + model.pos_emb(pos_ids)
-        x_opt = model.dropout(x_opt)
-        hidden = model.trm(x_opt)
-        opt_repr = last_nonzero(hidden, augmented_seq)
-        loss = -F.cosine_similarity(original_repr, opt_repr, dim=1).mean()  # cosine ascent
-        grad = torch.autograd.grad(loss, optimized, retain_graph=False)[0]
-        optimized = projected_adv_update(optimized, grad, base_emb, lr=lr, eps=eps)
-    return optimized.detach()
+    try:
+        with torch.no_grad():
+            base_emb = model.item_emb(augmented_seq)  # start point
+            original_repr = model.forward_trm(original_seq)  # anchor
+        optimized = base_emb.clone().detach().requires_grad_(True)
+        B, L, _ = optimized.shape
+        pos_ids = torch.arange(L, device=optimized.device).unsqueeze(0).expand(B, -1)
+        for _ in range(steps):
+            x_opt = optimized + model.pos_emb(pos_ids)
+            x_opt = model.dropout(x_opt)
+            hidden = model.trm(x_opt)
+            opt_repr = last_nonzero(hidden, augmented_seq)
+            loss = -F.cosine_similarity(original_repr, opt_repr, dim=1).mean()  # cosine ascent
+            grad = torch.autograd.grad(loss, optimized, retain_graph=False)[0]
+            optimized = projected_adv_update(optimized, grad, base_emb, lr=lr, eps=eps)
+        return optimized.detach()
+    finally:
+        model.train(was_training)
 
 
 def debiased_info_nce(z_i: Tensor, z_j: Tensor, tau: float,

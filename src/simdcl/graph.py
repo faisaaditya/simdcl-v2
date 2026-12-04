@@ -40,8 +40,6 @@ def session_graph(seq: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, np.ndar
     nodes = np.zeros(L, dtype=np.int64)
     nodes[:nnode] = unique
     alias = np.array([node_of[it] if it != 0 else nnode for it in seq], dtype=np.int64)
-    if nnode == 0:
-        alias[:] = 0
 
     uA = np.zeros((nnode, nnode), dtype=np.float32)
     seq_no_pad = [it for it in seq if it != 0]

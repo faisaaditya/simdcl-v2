@@ -1,7 +1,7 @@
 """Dual-view model: Transformer (SASRec-style) + SR-GNN (notebook cells 5 and 10).
 
-Faithful port: B4 (last_nonzero assumes right padding) and B1 (forward_gnn uses the
-position-indexed legacy graph) are still present. Fixed in T3 and T4.
+B4 fixed (T3). Faithful port otherwise: B1 (forward_gnn uses the position-indexed
+legacy graph) is still present; fixed in T4.
 Attribute names match the notebook so state_dict keys are identical.
 """
 
@@ -17,13 +17,14 @@ from simdcl.graph import batch_graph
 
 
 def last_nonzero(hidden: Tensor, seq: Tensor) -> Tensor:
-    """hidden [B, L, D], seq [B, L] (0 = PAD) -> [B, D]. Legacy: index = count(nonzero) - 1."""
-    B, L, D = hidden.size()
-    mask = (seq != 0).long()
-    idx = mask.sum(dim=1) - 1
-    idx = idx.clamp(min=0)
-    idx = idx.view(B, 1, 1).expand(-1, 1, D)
-    return hidden.gather(1, idx).squeeze(1)
+    """hidden [B, L, D], seq [B, L] (0 = PAD) -> hidden at the last non-PAD position, [B, D].
+
+    Works for left padding and holes (B4); an all-PAD row picks position 0.
+    """
+    B, L, D = hidden.shape
+    pos = torch.arange(L, device=seq.device).expand(B, -1)
+    idx = ((seq != 0).long() * pos).argmax(dim=1)
+    return hidden.gather(1, idx.view(B, 1, 1).expand(-1, 1, D)).squeeze(1)
 
 
 class TransformerEncoder(nn.Module):
@@ -115,6 +116,7 @@ class SimDCLDualView(nn.Module):
         pos_ids = torch.arange(L, device=seq.device).unsqueeze(0).expand(B, -1)
         x = emb + self.pos_emb(pos_ids)
         pad_mask = seq == 0  # True for PAD
+        pad_mask[pad_mask.all(dim=1), -1] = False  # D14: all-PAD rows only, avoids NaN / RuntimeError
         x = self.dropout(x)
         out = self.trm(x, src_key_padding_mask=pad_mask)
         return last_nonzero(out, seq)

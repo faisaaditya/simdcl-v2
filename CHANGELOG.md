@@ -73,6 +73,21 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Fixed
 
+- **B4** — `last_nonzero` took index `count(nonzero) − 1`, which is only correct for right
+  padding; the data is left-padded, so short or holed sequences read a PAD position.
+  Examples: `[0,0,0,7,9]` → position 1 (old) vs 4 (new); `[0,3,0,5,0]` → 1 vs 3. Now the last
+  non-PAD position (`argmax(mask · arange(L))`; an all-PAD row → 0). Affects `forward_trm`,
+  `forward_gnn` and evaluation for every sequence shorter than `seq_len` or with holes.
+- **D12** — `augment` no longer empties a sequence that has items: if nd/mask drop every item,
+  the original's last non-PAD item is restored at its position. **Changes training
+  behavior:** for a length-1 prefix, the chance of being emptied was 1 − 0.9·0.9 ≈ 19%
+  (nd 0.1, then mask 0.1).
+- **D14** — `encode_trm_from_emb` unmasks the last position for all-PAD rows only. Before: NaN
+  for such rows in eval + `no_grad` (nested-tensor fast path, torch 2.14.1) and
+  `RuntimeError: to_padded_tensor: at least one constituent tensor should have non-zero numel`
+  when the whole batch is all-PAD. Rows with items are unaffected (verified bit-identical
+  with and without an all-PAD row in the batch, with and without `no_grad`).
+
 ### Known issues
 
 - **B5** (found during T2b, SPEC amendment 2026-12-04): after warm-up, `cl_lambda` uses

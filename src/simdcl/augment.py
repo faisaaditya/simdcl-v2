@@ -1,6 +1,7 @@
 """Sequence augmentation (notebook cell 12).
 
-Faithful port: S2 is still present (crop and reorder build items + pad, i.e. right
+D12 guard added (T3): nd/mask never empty a row that had items.
+Faithful port otherwise: S2 is still present (crop and reorder build items + pad, i.e. right
 padding). Fixed in T8. crop/reorder use Python `random`; nd/mask use torch RNG.
 """
 
@@ -23,6 +24,7 @@ def augment(seq: Tensor, cfg: Config) -> Tensor:
     if "mask" in cfg.da_methods:
         mask_mask = (torch.rand_like(seq_da, dtype=torch.float32) < cfg.mask_rate) & (seq_da != 0)
         seq_da[mask_mask] = 0
+    _restore_last_item_if_emptied(seq, seq_da)
     if "crop" in cfg.da_methods:
         for i in range(B):
             nonzeros = seq_da[i][seq_da[i] != 0].tolist()
@@ -47,3 +49,17 @@ def augment(seq: Tensor, cfg: Config) -> Tensor:
                 pad = [0] * (L - len(nonzeros))
                 seq_da[i] = torch.cat([nonzeros, torch.tensor(pad, device=seq_da.device, dtype=seq_da.dtype)])
     return seq_da
+
+
+def _restore_last_item_if_emptied(seq: Tensor, seq_da: Tensor) -> None:
+    """D12: a row that had items must keep at least one after nd/mask.
+
+    Emptied rows get the original's last non-PAD item back at its own position (in place).
+    """
+    had_item = (seq != 0).any(dim=1)
+    emptied = had_item & ~(seq_da != 0).any(dim=1)
+    if emptied.any():
+        L = seq.size(1)
+        last = ((seq != 0).long() * torch.arange(L, device=seq.device)).argmax(dim=1)
+        rows = emptied.nonzero(as_tuple=True)[0]
+        seq_da[rows, last[rows]] = seq[rows, last[rows]]

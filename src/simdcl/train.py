@@ -1,8 +1,11 @@
 """Training (notebook cells 4, 13, 14, 16).
 
-Faithful port, except B3 (T6), B5 (T6b) and S1 (T7, augmented TRM repr is masked).
-Not carried over from the notebook (PLAN D8): package installs, Drive autosave, GPU memory
-fraction, periodic cache clearing. TF32 / cudnn.benchmark come from the config.
+Port of the notebook with deviations; the full list with numbers is in CHANGELOG.md. In this
+module: B5 (cl_lambda decays after warm-up), S1 (augmented TRM repr is masked), pos_quantile
+passed to object_filtering (B3), AMP autocast off on CPU (D7), test split evaluated once (S7),
+no config column in metrics.csv, empty-loader guard, one print line per epoch instead of tqdm.
+Not carried over (D8): package installs, Drive autosave, GPU memory fraction, periodic cache
+clearing. TF32 / cudnn.benchmark come from the config.
 """
 
 import json
@@ -27,7 +30,12 @@ EARLY_STOP_METRIC_K = 10  # early stopping and best.pt on val HR@10 (cell 16)
 
 
 def set_seed(seed: int, deterministic: bool, allow_tf32: bool, cudnn_benchmark: bool) -> None:
-    """Cell 4. Backend flags come from the config (PLAN D8); defaults True = notebook."""
+    """Cell 4. Backend flags come from the config (PLAN D8); defaults True = notebook.
+
+    deterministic=True only sets the cudnn flags (and turns benchmark off). It does not call
+    torch.use_deterministic_algorithms, so CUDA runs are not bit-reproducible (gather backward
+    uses atomics). Not enabled without measurement (CLAUDE.md rule 2).
+    """
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)

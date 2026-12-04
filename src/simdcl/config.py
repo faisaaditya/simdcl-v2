@@ -49,7 +49,7 @@ class Config:
     amp: bool = True
     allow_tf32: bool = True
     cudnn_benchmark: bool = True
-    deterministic: bool = False
+    deterministic: bool = False  # cudnn flags only; see train.set_seed (not bit-reproducible on GPU)
     topks: tuple[int, ...] = (5, 10, 20)
     eval_batch_users: int = 256
     exclude_seen: bool = True  # S4: block hist[:-1] in full-sort eval (thesis behavior)

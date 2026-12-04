@@ -2,6 +2,10 @@
 
 Every behavior change gets an entry here (CLAUDE.md rule 5).
 
+IDs: B1–B6 and S1–S7 are the bugs in `SPEC-V2.md` §3–4. "PLAN Dn" and task numbers "Tn"
+refer to decisions and tasks in the local phase A plan, which is not part of the repo; each
+entry states the decision it relies on.
+
 ## [Unreleased]
 
 ### Changed
@@ -69,7 +73,9 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 | `crop_min` | 0.5 | from code (notebook cell 12 default) |
 | `topks`, `eval_batch_users` | (5, 10, 20), 256 | from code (notebook cell 15) |
 | `amp`, `allow_tf32`, `cudnn_benchmark` | true, true, true | notebook behavior (PLAN D7/D8) |
-| `deterministic` | false | notebook behavior |
+| `deterministic` | false | notebook behavior. Only sets the cudnn flags (`cudnn.deterministic`, benchmark off); it does **not** call `torch.use_deterministic_algorithms`, so GPU runs are not bit-reproducible (`gather` backward uses atomics). Not enabled without measurement (rule 2) |
+| `pos_quantile` | 0.1 | **not in the thesis** — B3 / PLAN D4; not measured, phase C compares {0, 0.1} (0 = thesis behavior) |
+| `exclude_seen` | true | **not a thesis hyperparameter** — S4; true = thesis/notebook evaluation |
 
 ### Added
 
@@ -198,11 +204,11 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   Examples: `[0,0,0,7,9]` → position 1 (old) vs 4 (new); `[0,3,0,5,0]` → 1 vs 3. Now the last
   non-PAD position (`argmax(mask · arange(L))`; an all-PAD row → 0). Affects `forward_trm`,
   `forward_gnn` and evaluation for every sequence shorter than `seq_len` or with holes.
-- **D12** — `augment` no longer empties a sequence that has items: if nd/mask drop every item,
+- **Augmentation never empties a non-empty sequence (D12)** — `augment` no longer empties a sequence that has items: if nd/mask drop every item,
   the original's last non-PAD item is restored at its position. **Changes training
   behavior:** for a length-1 prefix, the chance of being emptied was 1 − 0.9·0.9 ≈ 19%
   (nd 0.1, then mask 0.1).
-- **D14** — `encode_trm_from_emb` unmasks the last position for all-PAD rows only. Before: NaN
+- **No NaN / crash for all-PAD rows in the TRM encoder (D14)** — `encode_trm_from_emb` unmasks the last position for all-PAD rows only. Before: NaN
   for such rows in eval + `no_grad` (nested-tensor fast path, torch 2.14.1) and
   `RuntimeError: to_padded_tensor: at least one constituent tensor should have non-zero numel`
   when the whole batch is all-PAD. Rows with items are unaffected (verified bit-identical

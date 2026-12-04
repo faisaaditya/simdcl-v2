@@ -144,8 +144,8 @@ Setiap run menyimpan di `results/<dataset>/<varian>/seed<k>/`:
 
 ## 7. Dokumentasi
 
-- **README:** masalah → arsitektur (diagram) → hasil Tier 1 → cara menjalankan → *Lessons learned* (ketiga bug, cara ditemukan, dampaknya terhadap angka).
-- **CHANGELOG.md:** satu entri per perbaikan (B1–B3, S1–S7) dengan angka sebelum/sesudah bila ada.
+- **README:** masalah → arsitektur (diagram) → hasil Tier 1 → cara menjalankan → *Lessons learned* (keenam bug, cara ditemukan, dampaknya terhadap angka).
+- **CHANGELOG.md:** satu entri per perbaikan (B1–B6, S1–S7) dengan angka sebelum/sesudah bila ada.
 - **docs/ENVIRONMENT.md:** isi §1 + hasil `scripts/check_env.py` + memori/waktu terukur.
 - **docs/RESULTS.md:** tabel lengkap Tier 1–3.
 
@@ -155,7 +155,7 @@ Serving (TorchScript/ONNX, FastAPI, Docker), retrieval two-tower + FAISS, MLflow
 
 ## 9. Definition of done
 
-- [ ] `pytest` hijau, termasuk semua tes B1–B3 dan S1–S4
+- [ ] `pytest` hijau, termasuk semua tes B1–B6 dan S1–S4
 - [ ] Tier 1 selesai: 3 dataset × 4 model × 3 seed
 - [ ] README dengan hasil + Lessons learned; CHANGELOG lengkap
 - [ ] Tidak ada `pip install`, path Windows, atau setting sistem tanpa angka pendukung di repo

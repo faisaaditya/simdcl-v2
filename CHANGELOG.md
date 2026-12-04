@@ -79,6 +79,11 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Added
 
+- `docs/ENVIRONMENT.md`: verified environment and measurements. First GPU smoke run (ml-1m,
+  `base.json` with `epochs=2`, commit `155c383`): train_loss 7.347 → 6.587 (finite),
+  epoch_time 241.7 s / 226.3 s (training + validation), `max_mem_alloc` 178.8 MB
+  (0.18 of 8 GB), test HR@10 0.2022. Low GPU memory suggests a CPU-side bottleneck; not
+  profiled yet (phase B). Manual checks 2–4 from the code review are tracked there.
 - **S4** — `Config.exclude_seen` (default `true`, `configs/base.json`). `true` = thesis /
   notebook behavior: full-sort evaluation blocks every item in the user's history `hist[:-1]`,
   so a repeat target (common in LFM1b) can never be hit. `false` blocks nothing extra and is

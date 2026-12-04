@@ -102,3 +102,22 @@ def test_config_default_exclude_seen_true():
     # Assert: default = thesis behavior
     assert Config().exclude_seen is True
     assert base["exclude_seen"] is True
+
+
+def test_exclude_seen_true_keeps_unseen_target(tiny_cfg):
+    """
+    Given a test target the user has not seen before, scored highest
+    When evaluate_fullsort with exclude_seen=True (thesis default)
+    Then it ranks first — only hist[:-1] may be blocked; blocking the target itself would give
+    HR = 0 for every user in the default mode.
+    """
+    # Arrange
+    TOP_RANK = 1
+    cfg = tiny_cfg.with_overrides(exclude_seen=True)
+    split, history = _frames({0: [1, 3, 4, TARGET]})
+
+    # Act
+    res = evaluate_fullsort(FixedScoreModel(), split, history, cfg, CPU)
+
+    # Assert
+    assert res.per_user["rank"].tolist() == [TOP_RANK]

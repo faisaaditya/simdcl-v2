@@ -1,8 +1,8 @@
-"""CL weight schedule cl_lambda (notebook cell 13; B5)."""
+"""CL weight schedule cl_lambda (B5) and early stopping (notebook cell 13)."""
 
 import pytest
 
-from simdcl.train import cl_lambda
+from simdcl.train import EarlyStopping, cl_lambda
 
 TOTAL = 30
 WARMUP = 2
@@ -54,3 +54,28 @@ def test_cl_lambda_reaches_zero_at_last_epoch():
 
     # Assert
     assert lam == pytest.approx(0.0, abs=1e-12)
+
+
+PATIENCE = 2
+
+
+def test_early_stopping_triggers_after_patience():
+    # Arrange
+    es = EarlyStopping(patience=PATIENCE)
+
+    # Act
+    flags = [es(score) for score in (0.1, 0.1, 0.1)]
+
+    # Assert: first score sets best, then PATIENCE non-improving scores stop training
+    assert flags == [False, False, True]
+
+
+def test_early_stopping_resets_on_improvement():
+    # Arrange
+    es = EarlyStopping(patience=PATIENCE)
+
+    # Act
+    flags = [es(score) for score in (0.1, 0.1, 0.2, 0.2)]
+
+    # Assert
+    assert flags == [False, False, False, False]

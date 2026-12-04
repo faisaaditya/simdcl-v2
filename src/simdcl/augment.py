@@ -1,8 +1,8 @@
 """Sequence augmentation (notebook cell 12).
 
 D12 guard added (T3): nd/mask never empty a row that had items.
-Faithful port otherwise: S2 is still present (crop and reorder build items + pad, i.e. right
-padding). Fixed in T8. crop/reorder use Python `random`; nd/mask use torch RNG.
+S2 fixed (T8): crop and reorder build pad + items (left padding, as the rest of the pipeline).
+crop/reorder use Python `random`; nd/mask use torch RNG.
 """
 
 import random
@@ -36,7 +36,7 @@ def augment(seq: Tensor, cfg: Config) -> Tensor:
             start = random.randint(0, len(nonzeros) - c_len)
             cropped = nonzeros[start:start + c_len]
             pad = [0] * (L - len(cropped))
-            seq_da[i] = torch.tensor(cropped + pad, device=seq_da.device, dtype=seq_da.dtype)
+            seq_da[i] = torch.tensor(pad + cropped, device=seq_da.device, dtype=seq_da.dtype)  # S2
     if "reorder" in cfg.da_methods:
         for i in range(B):
             nonzeros = seq_da[i][seq_da[i] != 0].clone()
@@ -46,8 +46,8 @@ def augment(seq: Tensor, cfg: Config) -> Tensor:
                 win_slice = nonzeros[start:start + win].clone()
                 perm = torch.randperm(win, device=seq_da.device)
                 nonzeros[start:start + win] = win_slice[perm]
-                pad = [0] * (L - len(nonzeros))
-                seq_da[i] = torch.cat([nonzeros, torch.tensor(pad, device=seq_da.device, dtype=seq_da.dtype)])
+                pad = torch.zeros(L - len(nonzeros), device=seq_da.device, dtype=seq_da.dtype)
+                seq_da[i] = torch.cat([pad, nonzeros])  # S2: left padding
     return seq_da
 
 

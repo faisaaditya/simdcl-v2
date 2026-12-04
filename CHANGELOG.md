@@ -73,6 +73,14 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Fixed
 
+- **S2** — `crop` and `reorder` built `items + pad` (right padding), while the rest of the
+  pipeline (`last_nonzero`, the TRM padding mask, the session graph) assumes left padding.
+  Example: crop of `[0,0,3,4,5]` keeping `[3,4]` gave `[3,4,0,0,0]`, now `[0,0,0,3,4]`. Now
+  `pad + items`; probabilities, window and `crop_min` are unchanged. Not in the default
+  `da_methods` (`nd, mask, gn`), so default training is unaffected. Interpretation of SPEC §4
+  S2 ("semua augmentasi mempertahankan item terbaru di posisi akhir"): tested literally for
+  crop/reorder (last position real, items contiguous at the right end); nd/mask may drop the
+  last item by design, so for them the test checks only that items are not shifted.
 - **S1** — the CL view ignored the padding mask. `goaa` ran `model.trm(x)` without
   `src_key_padding_mask` (its anchor was already masked through `forward_trm`), and
   `Trainer.compute_cl_terms` read the augmented TRM representation as `model.trm(x)[:, -1]`,

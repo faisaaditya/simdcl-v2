@@ -1,5 +1,8 @@
 """Sequence augmentation (notebook cell 12)."""
 
+import random
+
+import pytest
 import torch
 
 from simdcl.augment import augment
@@ -58,3 +61,56 @@ def test_augment_keeps_all_pad_rows_empty(tiny_cfg):
 
     # Assert
     assert (out[0] == 0).all()
+
+
+MIN_ITEMS, MAX_ITEMS = 3, 5
+
+
+def _items_contiguous_at_right(out: torch.Tensor) -> bool:
+    n_real = (out != 0).sum(dim=1)
+    pos = torch.arange(out.size(1))
+    expected_real = pos.unsqueeze(0) >= (out.size(1) - n_real).unsqueeze(1)
+    return torch.equal(out != 0, expected_real)
+
+
+@pytest.mark.parametrize("method", ["nd", "mask", "crop", "reorder"])
+def test_methods_keep_left_padding(tiny_cfg, method):
+    """
+    Given left-padded sequences with 3-5 items and one augmentation method
+    When augment runs
+    Then the output stays left-padded. SPEC S2 ("semua augmentasi mempertahankan item terbaru
+    di posisi akhir") is checked literally for crop/reorder: the last position is real and the
+    items are contiguous at the right end. nd/mask may drop the last item by design, so for
+    them only "no shifting" is checked: every real output item sits where it was in the input.
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(da_methods=(method,))
+    seq = _left_padded_batch(min_items=MIN_ITEMS, max_items=MAX_ITEMS)
+    torch.manual_seed(SEED)
+    random.seed(SEED)
+
+    # Act
+    out = augment(seq, cfg)
+
+    # Assert
+    if method in ("nd", "mask"):
+        real = out != 0
+        assert torch.equal(out[real], seq[real])
+    else:
+        assert (out[:, -1] != 0).all()
+        assert _items_contiguous_at_right(out)
+
+
+def test_reorder_preserves_multiset(tiny_cfg):
+    # Arrange
+    cfg = tiny_cfg.with_overrides(da_methods=("reorder",))
+    seq = _left_padded_batch(min_items=MIN_ITEMS, max_items=MAX_ITEMS)
+    torch.manual_seed(SEED)
+    random.seed(SEED)
+
+    # Act
+    out = augment(seq, cfg)
+
+    # Assert
+    for row_in, row_out in zip(seq, out):
+        assert sorted(row_out[row_out != 0].tolist()) == sorted(row_in[row_in != 0].tolist())

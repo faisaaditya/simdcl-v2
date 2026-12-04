@@ -52,6 +52,7 @@ class Config:
     deterministic: bool = False
     topks: tuple[int, ...] = (5, 10, 20)
     eval_batch_users: int = 256
+    exclude_seen: bool = True  # S4: block hist[:-1] in full-sort eval (thesis behavior)
 
     def to_json(self, path: Path) -> None:
         Path(path).write_text(json.dumps(asdict(self), indent=2, sort_keys=True) + "\n")

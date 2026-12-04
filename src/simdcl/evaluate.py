@@ -1,6 +1,7 @@
 """Full-sort evaluation (notebook cell 15).
 
-Faithful port: S4 is still present (seen items hist[:-1] are always blocked). Fixed in T10.
+S4 (T10): seen items hist[:-1] are blocked only when cfg.exclude_seen (default True = thesis);
+PAD is always blocked through model.rec_logits.
 Added vs. the notebook: per-user rank / NDCG rows (for paired tests in phase B).
 """
 
@@ -47,7 +48,7 @@ def evaluate_fullsort(model, split_df: pd.DataFrame, history_df: pd.DataFrame,
             seq = hist[-(seq_len + 1):-1]
             seq_batch.append([0] * (seq_len - len(seq)) + seq[-seq_len:] if len(seq) > 0 else [0] * seq_len)
             targets.append(hist[-1])
-            masks.append(set(hist[:-1]))
+            masks.append(set(hist[:-1]) if cfg.exclude_seen else set())  # S4; PAD blocked by rec_logits
         if not batch_users_list:
             continue
         seq_tensor = torch.tensor(seq_batch, dtype=torch.long, device=device)

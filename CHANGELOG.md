@@ -71,6 +71,14 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 | `amp`, `allow_tf32`, `cudnn_benchmark` | true, true, true | notebook behavior (PLAN D7/D8) |
 | `deterministic` | false | notebook behavior |
 
+### Added
+
+- **S4** — `Config.exclude_seen` (default `true`, `configs/base.json`). `true` = thesis /
+  notebook behavior: full-sort evaluation blocks every item in the user's history `hist[:-1]`,
+  so a repeat target (common in LFM1b) can never be hit. `false` blocks nothing extra and is
+  meant for reporting LFM1b in phase C. PAD (index 0) stays blocked in both modes through
+  `model.rec_logits`. Default results are unchanged.
+
 ### Fixed
 
 - **S3** — `load_interactions` used the python-engine sniffer (`sep=None`) with a
@@ -95,8 +103,8 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   **confirmed** — Tabel 3.1 = unique items + 1 = `item_idx.max()+1`, i.e. it counts PAD
   (index 0). Users: Tabel 3.1 is also unique users + 1 for all three datasets, but this loader
   has no PAD user (`user_idx` is 0-based, `user_idx.max()+1` = unique users), so the user +1
-  is **not explained by this code**; a counting convention that reserves id 0 for users too
-  (as RecBole does) would explain it, but that is not verified.
+  is **not explained by this code**. Likely explanation: RecBole's `[PAD]` convention, which
+  reserves id 0 for both the user and the item field (not verified).
 - **S2** — `crop` and `reorder` built `items + pad` (right padding), while the rest of the
   pipeline (`last_nonzero`, the TRM padding mask, the session graph) assumes left padding.
   Example: crop of `[0,0,3,4,5]` keeping `[3,4]` gave `[3,4,0,0,0]`, now `[0,0,0,3,4]`. Now

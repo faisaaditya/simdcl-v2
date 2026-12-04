@@ -73,6 +73,25 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Fixed
 
+- **B5** (found during T2b, SPEC amendment 2026-12-04) — after warm-up, `cl_lambda` used
+  `base·(1−cos(πx))/2`, which *rises* from 0 to `base` instead of decaying (thesis §3.11:
+  "warm-up dan cosine decay"; Pers. 2-27 uses `(1+cos)/2`). Now `base·(1+cos(πx))/2`,
+  x = (epoch−warmup)/(total−warmup); the warm-up, `cl_weight`, `cl_warmup_epochs` and the lr
+  scheduler are unchanged. λ_CL with 30 epochs, warm-up 2, base 0.1:
+
+  | epoch | before | after |
+  |---|---|---|
+  | 2 | 0.10000 | 0.10000 |
+  | 3 | 0.00031 | 0.09969 |
+  | 4 | 0.00125 | 0.09875 |
+  | 10 | 0.01883 | 0.08117 |
+  | 16 | 0.05000 | 0.05000 |
+  | 29 | 0.09969 | 0.00031 |
+  | 30 | 0.10000 | 0.00000 |
+
+  **Changes training behavior; effect not measured** (rule 2). The hypothesis that the old
+  schedule explains Steam's best epoch 4 and `no_cl` ≈ baseline (Tabel 4.6) is in the phase C
+  backlog.
 - **B3** — debiased InfoNCE (AQF). Before: `alpha_pos` was computed but never used, and
   `alpha_neg` also weighted the positive pair (diagonal of `alpha_mat[:B, B:]`), so a
   filtered positive left the denominator and the loss could go negative (B=1 with
@@ -126,11 +145,3 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   `RuntimeError: to_padded_tensor: at least one constituent tensor should have non-zero numel`
   when the whole batch is all-PAD. Rows with items are unaffected (verified bit-identical
   with and without an all-PAD row in the batch, with and without `no_grad`).
-
-### Known issues
-
-- **B5** (found during T2b, SPEC amendment 2026-12-04): after warm-up, `cl_lambda` uses
-  `base·(1−cos(πx))/2`, which *rises* from 0 to `base` instead of decaying (thesis §3.11:
-  "warm-up dan cosine decay"; Pers. 2-27 uses `(1+cos)/2`). With 30 epochs, warm-up 2,
-  base 0.1: λ = 0.1 (epoch 2) → 0.00031 (epoch 3) → 0.00125 (epoch 4) → 0.0188 (epoch 10)
-  → 0.1 (epoch 30). Fix scheduled as task T6b.

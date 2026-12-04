@@ -41,12 +41,13 @@ def set_seed(seed: int, deterministic: bool, allow_tf32: bool, cudnn_benchmark: 
 
 
 def _cosine_schedule(t, T, base):
+    """Cosine decay from base (t=0) to 0 (t=T), as Pers. 2-27 (B5; the notebook used 1 - cos)."""
     x = t / max(1, T)
-    return base * (1 - math.cos(math.pi * x)) / 2
+    return base * (1 + math.cos(math.pi * x)) / 2
 
 
 def cl_lambda(epoch: int, total: int, base: float, warmup: int) -> float:
-    """= paper_adaptive_lambda (cell 13): linear warmup, then the notebook's cosine schedule."""
+    """= paper_adaptive_lambda (cell 13): linear warm-up, then cosine decay (thesis §3.11, B5)."""
     if epoch <= warmup:
         return base * (epoch / max(1, warmup))
     return _cosine_schedule(epoch - warmup, total - warmup, base)

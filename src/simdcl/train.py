@@ -1,7 +1,6 @@
 """Training (notebook cells 4, 13, 14, 16).
 
-Faithful port: S1 is still present in Trainer.compute_cl_terms (augmented TRM repr read
-from model.trm without a padding mask at [:, -1]). Fixed in T7.
+Faithful port, except B3 (T6), B5 (T6b) and S1 (T7, augmented TRM repr is masked).
 Not carried over from the notebook (PLAN D8): package installs, Drive autosave, GPU memory
 fraction, periodic cache clearing. TF32 / cudnn.benchmark come from the config.
 """
@@ -96,11 +95,7 @@ class Trainer:
         seq_aug = augment(seq, cfg)
         if cfg.use_gradient_opt and cfg.adv_steps > 0:
             optimized_emb = goaa(model, seq, seq_aug, steps=cfg.adv_steps, lr=cfg.adv_lr, eps=cfg.adv_eps)
-            B, L, D = optimized_emb.shape
-            pos_ids = torch.arange(L, device=optimized_emb.device).unsqueeze(0).expand(B, -1)
-            x_optimized = optimized_emb + model.pos_emb(pos_ids)
-            x_optimized = model.dropout(x_optimized)
-            trm_repr_aug = model.trm(x_optimized)[:, -1, :]  # S1 (legacy)
+            trm_repr_aug = model.encode_trm_from_emb(optimized_emb, seq_aug)  # mask + last real item (S1)
             gnn_repr_aug = model.forward_gnn(seq_aug)
         else:
             _, trm_repr_aug, gnn_repr_aug = model(seq_aug)

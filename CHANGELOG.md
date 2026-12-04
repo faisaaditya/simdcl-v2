@@ -73,6 +73,15 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Fixed
 
+- **S1** — the CL view ignored the padding mask. `goaa` ran `model.trm(x)` without
+  `src_key_padding_mask` (its anchor was already masked through `forward_trm`), and
+  `Trainer.compute_cl_terms` read the augmented TRM representation as `model.trm(x)[:, -1]`,
+  also unmasked, i.e. a PAD position for any row whose last position is PAD (nd/mask holes).
+  Both now go through `model.encode_trm_from_emb(emb, seq_aug)`, which applies the mask and
+  `last_nonzero` (B4). Example (tiny model, no augmentation, zero-step GOAA, rows
+  `[1,2,3,4,0]`, `[0,1,2,3,4]`, `[0,0,5,6,7]`, `[8,9,0,10,0]`): `cl_trm` 1.1157 (before) vs
+  0.4404 (after, = loss with the view's masked representation). Changing the PAD embedding no
+  longer changes GOAA's output at real positions. **Changes training behavior** (CL term).
 - **B5** (found during T2b, SPEC amendment 2026-12-04) — after warm-up, `cl_lambda` used
   `base·(1−cos(πx))/2`, which *rises* from 0 to `base` instead of decaying (thesis §3.11:
   "warm-up dan cosine decay"; Pers. 2-27 uses `(1+cos)/2`). Now `base·(1+cos(πx))/2`,

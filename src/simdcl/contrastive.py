@@ -1,7 +1,6 @@
 """Debiasing (AQF) and contrastive learning (notebook cell 11).
 
-B2 fixed (T5), B3 fixed (T6). Faithful port otherwise: bug still present —
-  S1: goaa() runs model.trm without a padding mask (fixed in T7).
+B2 fixed (T5), B3 fixed (T6), S1 fixed (T7).
 """
 
 import numpy as np
@@ -9,7 +8,6 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from simdcl.models import last_nonzero
 
 
 def adaptive_phi(sims: Tensor, base_phi: float, quantile: float) -> float:
@@ -63,7 +61,8 @@ def projected_adv_update(opt_emb: Tensor, grad: Tensor, base_emb: Tensor,
 def goaa(model, original_seq: Tensor, augmented_seq: Tensor,
          steps: int, lr: float, eps: float) -> Tensor:
     """= gradient_optimization_embedding (GOAA). Runs in eval mode and restores the caller's
-    mode afterwards, also on error (B2). Legacy: S1 present."""
+    mode afterwards, also on error (B2). Anchor and optimized view both go through
+    encode_trm_from_emb, so PAD positions are masked (S1)."""
     was_training = model.training
     model.eval()
     try:
@@ -71,13 +70,8 @@ def goaa(model, original_seq: Tensor, augmented_seq: Tensor,
             base_emb = model.item_emb(augmented_seq)  # start point
             original_repr = model.forward_trm(original_seq)  # anchor
         optimized = base_emb.clone().detach().requires_grad_(True)
-        B, L, _ = optimized.shape
-        pos_ids = torch.arange(L, device=optimized.device).unsqueeze(0).expand(B, -1)
         for _ in range(steps):
-            x_opt = optimized + model.pos_emb(pos_ids)
-            x_opt = model.dropout(x_opt)
-            hidden = model.trm(x_opt)
-            opt_repr = last_nonzero(hidden, augmented_seq)
+            opt_repr = model.encode_trm_from_emb(optimized, augmented_seq)  # padding mask (S1)
             loss = -F.cosine_similarity(original_repr, opt_repr, dim=1).mean()  # cosine ascent
             grad = torch.autograd.grad(loss, optimized, retain_graph=False)[0]
             optimized = projected_adv_update(optimized, grad, base_emb, lr=lr, eps=eps)

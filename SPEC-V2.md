@@ -38,8 +38,8 @@ simdcl-v2/
 ├── CHANGELOG.md
 ├── requirements.txt        # pin versi terverifikasi
 ├── configs/
-│   ├── base.yaml           # hyperparameter skripsi (Tabel 4.2)
-│   └── experiments.yaml    # daftar varian (§5)
+│   ├── base.json           # hyperparameter skripsi (Tabel 4.2); JSON, bukan YAML (aturan 4: pyyaml tidak diizinkan)
+│   └── experiments.json    # daftar varian (§5)
 ├── src/simdcl/
 │   ├── data.py             # load, reindex, leave-last-2 split, dataset
 │   ├── graph.py            # session graph (SR-GNN benar: alias + transpose)
@@ -84,16 +84,33 @@ simdcl-v2/
 - `test_positive_always_in_denominator`.
 - `test_alpha_pos_changes_loss`: mengubah `alpha_pos` mengubah nilai loss.
 
+### B4 — `last_nonzero` mengasumsikan right-padding
+**Masalah:** indeks diambil sebagai `count(nonzero)-1`; data memakai left-padding, sehingga urutan pendek/berlubang membaca posisi PAD (mis. `[0,0,0,7,9]` → posisi 1).
+**Perbaikan:** indeks posisi non-PAD terakhir (`argmax(mask * arange(L))`); augmentasi tidak boleh mengosongkan urutan yang punya item.
+**Tes:** `test_left_padded`, `test_with_holes`, `test_full`, `test_all_pad`, `test_augment_keeps_at_least_one_item`, `test_encode_all_pad_is_finite`, `test_last_position_ignores_padding_embedding`.
+
+### B5 — Jadwal λ_CL naik setelah warm-up, bukan cosine decay
+**Masalah:** setelah warm-up, `paper_adaptive_lambda` memakai `cosine_schedule` = `base·(1−cos(πx))/2`, yang **naik** dari 0 ke `base`. Skripsi §3.11 menulis "Bobot contrastive loss λCL juga memiliki jadwal warm-up dan cosine decay tersendiri", dan rumus lr (Pers. 2-27) memakai `(1+cos)/2`. Akibatnya (30 epoch, warm-up 2, base 0,1) λ_CL = 0,1 di epoch 2, ≈0,0003 di epoch 3, ≈0,0013 di epoch 4, lalu naik lagi ke 0,1 di epoch 30: CL hampir mati di awal training.
+**Perbaikan:** setelah warm-up, `λ = base·(1+cos(πx))/2` dengan `x = (epoch−warmup)/(total−warmup)`; warm-up linear tidak berubah.
+**Tes:** `test_cl_lambda_warmup_unchanged`, `test_cl_lambda_never_exceeds_base_after_warmup`, `test_cl_lambda_decreases_monotonically_after_warmup`, `test_cl_lambda_reaches_zero_at_last_epoch`.
+**Catatan:** dampak yang dihipotesiskan (Steam terbaik di epoch 4; `no_cl` ≈ baseline di Tabel 4.6) belum diukur; diverifikasi di fase C.
+
+### B6 — Adaptive φ mati diam-diam pada run GPU dengan AMP
+**Masalah:** di bawah autocast CUDA, `avg_sim` bertipe fp16; `torch.quantile` hanya menerima float32/float64 dan melempar `RuntimeError`, yang ditangkap `except Exception` di `adaptive_phi` lalu dikembalikan sebagai `phi = 0,85` tanpa peringatan. Semua run CUDA+AMP (termasuk notebook skripsi) memakai φ tetap 0,85 (terkonfirmasi di RTX 5060, 2026-12-04). Tes CPU tidak menangkapnya karena AMP mati di CPU.
+**Perbaikan:** cast `sims` ke float32 sebelum `quantile`; fallback ke `phi` hanya untuk input kosong atau hasil non-finite, error lain diteruskan.
+**Tes:** `test_adaptive_phi_handles_half_precision_input`, `test_adaptive_phi_raises_on_invalid_quantile`, `test_adaptive_phi_falls_back_on_empty_or_non_finite`.
+**Catatan:** pada run GPU skripsi, model penuh dan ablasi `no_adaptive_phi` sama-sama memakai φ = 0,85, sehingga selisih keduanya di tabel ablasi (Tabel 4.10) kemungkinan hanya variasi antar-run; belum diukur, diverifikasi di fase C.
+
 ## 4. Perbaikan sekunder
 
 | ID | Masalah | Perbaikan | Tes |
 |---|---|---|---|
 | S1 | GOAA: `trm(x)[:, -1]` tanpa padding mask | pakai `src_key_padding_mask` + `last_nonzero` | representasi tidak berubah bila hanya padding diubah |
 | S2 | `crop`/`reorder` menghasilkan right-padding | konsisten left-padding | semua augmentasi mempertahankan item terbaru di posisi akhir |
-| S3 | `pd.read_csv(delim_whitespace=True)` — argumen ini dihapus di pandas 3 | pakai `sep=r"\s+"` | loader membaca file `.inter` contoh |
+| S3 | `pd.read_csv(delim_whitespace=True)` — argumen ini dihapus di pandas 3 | pakai `sep="\t"` (format RecBole). Catatan: `sep=r"\s+"` gagal pada steam.inter (ParserError baris 25, field berisi spasi); gunakan `sep="\t"` | loader membaca file `.inter` contoh |
 | S4 | Evaluasi selalu memblokir item yang pernah dilihat (target repeat di LFM1b mustahil kena) | flag `exclude_seen` (default `true` = sesuai skripsi); laporkan juga `false` untuk LFM1b | tes kedua mode |
 | S5 | `!pip install`, autosave Google Drive, `set_per_process_memory_fraction(0.8)`, TF32/benchmark tanpa dasar | hapus; ganti dengan pengukuran (§6) | — |
-| S6 | Override hyperparameter lewat `globals()` | config eksplisit (dataclass/YAML) yang diteruskan ke fungsi | config tersimpan identik dengan yang dipakai |
+| S6 | Override hyperparameter lewat `globals()` | config eksplisit (dataclass `Config` + `configs/base.json`; JSON, bukan YAML — aturan 4: pyyaml tidak diizinkan) yang diteruskan ke fungsi | config tersimpan identik dengan yang dipakai |
 | S7 | Evaluasi test dihitung dua kali | sekali saja | — |
 
 ## 5. Eksperimen
@@ -127,8 +144,8 @@ Setiap run menyimpan di `results/<dataset>/<varian>/seed<k>/`:
 
 ## 7. Dokumentasi
 
-- **README:** masalah → arsitektur (diagram) → hasil Tier 1 → cara menjalankan → *Lessons learned* (ketiga bug, cara ditemukan, dampaknya terhadap angka).
-- **CHANGELOG.md:** satu entri per perbaikan (B1–B3, S1–S7) dengan angka sebelum/sesudah bila ada.
+- **README:** masalah → arsitektur (diagram) → hasil Tier 1 → cara menjalankan → *Lessons learned* (keenam bug, cara ditemukan, dampaknya terhadap angka).
+- **CHANGELOG.md:** satu entri per perbaikan (B1–B6, S1–S7) dengan angka sebelum/sesudah bila ada.
 - **docs/ENVIRONMENT.md:** isi §1 + hasil `scripts/check_env.py` + memori/waktu terukur.
 - **docs/RESULTS.md:** tabel lengkap Tier 1–3.
 
@@ -138,7 +155,7 @@ Serving (TorchScript/ONNX, FastAPI, Docker), retrieval two-tower + FAISS, MLflow
 
 ## 9. Definition of done
 
-- [ ] `pytest` hijau, termasuk semua tes B1–B3 dan S1–S4
+- [ ] `pytest` hijau, termasuk semua tes B1–B6 dan S1–S4
 - [ ] Tier 1 selesai: 3 dataset × 4 model × 3 seed
 - [ ] README dengan hasil + Lessons learned; CHANGELOG lengkap
 - [ ] Tidak ada `pip install`, path Windows, atau setting sistem tanpa angka pendukung di repo

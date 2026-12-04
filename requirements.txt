@@ -1,0 +1,11 @@
+# Records the verified versions (SPEC-V2 §1, 2026-12-03). NOT an install command:
+# the environment in ~/venvs/ai is already set up. Do not run `pip install -r`.
+torch==2.14.1+cu132
+numpy==2.5.4
+pandas==3.1.1
+scipy==1.18.1
+pytest==9.2.0
+pytest-cov==7.1.0
+# optional
+matplotlib==3.11.2
+tqdm==4.70.1

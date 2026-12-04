@@ -3,3 +3,7 @@ results/
 *.pt
 __pycache__/
 .ipynb_checkpoints/
+.agentic-sdlc/
+local-dev/
+*:Zone.Identifier
+.coverage

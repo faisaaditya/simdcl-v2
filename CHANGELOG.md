@@ -1,0 +1,222 @@
+# Changelog
+
+Every behavior change gets an entry here (CLAUDE.md rule 5).
+
+IDs: B1–B6 and S1–S7 are the bugs in `SPEC-V2.md` §3–4. "PLAN Dn" and task numbers "Tn"
+refer to decisions and tasks in the local phase A plan, which is not part of the repo; each
+entry states the decision it relies on.
+
+## [Unreleased]
+
+### Changed
+
+- Port data/graph/model code from the notebook into `src/simdcl` (`config.py`, `data.py`,
+  `graph.py`, `models.py`). Notebook globals become a frozen `Config` dataclass passed as a
+  parameter; `configs/base.json` = `Config()`. Behavior is unchanged, **bugs included**
+  (B1, B4, S3 are fixed in later commits). Model attribute names are kept, so `state_dict`
+  keys match the notebook. `load_interactions` returns only `user_idx, item_idx, timestamp`
+  and no longer prints; `n_items` is passed by the caller.
+- Port contrastive/augment/evaluate/train from the notebook (`contrastive.py`, `augment.py`,
+  `evaluate.py`, `train.py`; cells 4, 11–16). Behavior is unchanged, **bugs included**
+  (B2, B3, S1, S2, S4 are fixed in later commits). `evaluate_fullsort` additionally returns
+  per-user rank / NDCG (`per_user_test.csv`).
+- **S5:** Removed `!pip install`, Google Drive autosave, `set_per_process_memory_fraction(0.8)`,
+  `torch.cuda.empty_cache()` every 50 batches. TF32/`cudnn.benchmark` are kept as config
+  `allow_tf32`/`cudnn_benchmark` (default True = notebook). Each epoch records `epoch_time`
+  and `max_mem_alloc`.
+- **S6:** Hyperparameter overrides through `globals()` replaced by a frozen `Config` dataclass
+  + `configs/base.json`; `config.json` in the output = the config actually used.
+- **S7:** Test split evaluated once per run (the notebook evaluated it in
+  `run_paper_training_q1` and again in `run_single_experiment`).
+- **D7:** AMP autocast is off on CPU (the notebook ran `autocast(device_type=DEVICE.type)`
+  unconditionally, i.e. bf16 autocast on CPU). CUDA behavior is unchanged.
+- `metrics.csv` no longer has the notebook's `config` column (JSON per row); the config is in
+  `config.json` next to it.
+- An empty training loader no longer crashes: `lambda_cl` is logged as 0 and the epoch averages
+  divide by at least 1 (the notebook raised `NameError` on `lam`).
+- tqdm progress bars replaced by one `print` line per epoch (loss, val HR@10/NDCG@10, time);
+  evaluation prints nothing.
+
+#### Hyperparameters (`configs/base.json`)
+
+Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 2026-12-03)
+= notebook cells 3/16, unless marked "from code (notebook cell 16)" or another cell.
+
+| Field | Value | Source |
+|---|---|---|
+| `seed` | 42 | Tabel 4.2 = cell 3 |
+| `seq_len` | 20 | Tabel 4.2 = cell 3 |
+| `d_model` | 64 | Tabel 4.2 = cell 16 |
+| `batch_size` | 256 | Tabel 4.2 = cell 3 |
+| `epochs` | 30 | Tabel 4.2 = cell 3 |
+| optimizer | AdamW | Tabel 4.2 = cell 16 |
+| `lr` | 2e-4 | Tabel 4.2 = cell 3 |
+| `wd` | 1e-4 | Tabel 4.2 = cell 3 |
+| schedule | cosine + warmup, `warmup_epochs` 2 | Tabel 4.2 = cells 3/16 |
+| `grad_accum_steps` | 1 | Tabel 4.2 = cell 3 |
+| `cl_weight` | 0.1 | Tabel 4.2 = cell 3 |
+| `cl_warmup_epochs` | 2 | Tabel 4.2 = cell 3 |
+| `tau` | 0.2 | Tabel 4.2 = cell 3 |
+| `lambda_trm`, `lambda_gnn` | 0.5, 0.5 | Tabel 4.2 = cell 3 |
+| `da_methods` | nd, mask, gn | Tabel 4.2 = cell 3 |
+| `nd_rate`, `mask_rate` | 0.1, 0.1 | Tabel 4.2 = cell 16 |
+| `noise_base`, `noise_ratio` | 0.1, 0.1 | Tabel 4.2 = cell 3 |
+| `use_gradient_opt` | true | Tabel 4.2 = cell 3 |
+| `adv_steps`, `adv_lr`, `adv_eps` | 1, 0.1, 0.5 | Tabel 4.2 = cell 3 |
+| `adaptive_phi`, `phi_quantile`, `phi` | true, 0.7, 0.85 | Tabel 4.2 = cell 3 |
+| `early_stopping`, `patience` | true, 10 (on HR@10) | Tabel 4.2 = cells 3/16 |
+| `n_heads` | 4 | from code (notebook cell 16) |
+| `n_layers` | 2 | from code (notebook cell 16) |
+| `dropout` | 0.1 | from code (notebook cell 16) |
+| `gnn_step` | 1 | from code (notebook cell 16) |
+| `max_grad_norm` | 1.0 | from code (notebook cell 14, `clip_grad_norm_`) |
+| `crop_min` | 0.5 | from code (notebook cell 12 default) |
+| `topks`, `eval_batch_users` | (5, 10, 20), 256 | from code (notebook cell 15) |
+| `amp`, `allow_tf32`, `cudnn_benchmark` | true, true, true | notebook behavior (PLAN D7/D8) |
+| `deterministic` | false | notebook behavior. Only sets the cudnn flags (`cudnn.deterministic`, benchmark off); it does **not** call `torch.use_deterministic_algorithms`, so GPU runs are not bit-reproducible (`gather` backward uses atomics). Not enabled without measurement (rule 2) |
+| `pos_quantile` | 0.1 | **not in the thesis** — B3 / PLAN D4; not measured, phase C compares {0, 0.1} (0 = thesis behavior) |
+| `exclude_seen` | true | **not a thesis hyperparameter** — S4; true = thesis/notebook evaluation |
+
+### Added
+
+- `docs/ENVIRONMENT.md`: verified environment and measurements. First GPU smoke run (ml-1m,
+  `base.json` with `epochs=2`, commit `155c383`): train_loss 7.347 → 6.587 (finite),
+  epoch_time 241.7 s / 226.3 s (training + validation), `max_mem_alloc` 178.8 MB
+  (0.18 of 8 GB), test HR@10 0.2022. Low GPU memory suggests a CPU-side bottleneck; not
+  profiled yet (phase B). Manual checks 2–4 from the code review are tracked there.
+- **S4** — `Config.exclude_seen` (default `true`, `configs/base.json`). `true` = thesis /
+  notebook behavior: full-sort evaluation blocks every item in the user's history `hist[:-1]`,
+  so a repeat target (common in LFM1b) can never be hit. `false` blocks nothing extra and is
+  meant for reporting LFM1b in phase C. PAD (index 0) stays blocked in both modes through
+  `model.rec_logits`. Default results are unchanged.
+
+### Fixed
+
+- **B6** (found in code review, SPEC amendment 2026-12-04) — under CUDA autocast,
+  `avg_sim = (a @ o.t()).mean(1)` is fp16; `torch.quantile` rejects fp16 with `RuntimeError`,
+  and `adaptive_phi`'s catch-all `except Exception` silently returned `phi = 0.85`. Every
+  CUDA+AMP run, **the thesis notebook included**, therefore used a fixed φ = 0.85 for the
+  negative filter (`alpha_neg`); `pos_quantile` filtering was unaffected (`s_pos` stays fp32).
+  Measured on the RTX 5060 by the developer (`object_filtering` threshold, same inputs,
+  `phi_quantile` 0.7): before (a6b8016) under AMP = **0.85** (fallback), before in fp32 =
+  0.0028879810, after under AMP = **0.0028848641** (= the fp32 quantile up to fp16 rounding
+  of `avg_sim`). On CPU, the test's fp16 input gave 0.85 before vs 0.681 after. CPU tests
+  could not see it because AMP is off on CPU (D7). Now `adaptive_phi` casts to float32 before `quantile`, falls
+  back to `phi` only for empty input or a non-finite result, and lets other errors propagate.
+  **Impact on the thesis:** in the GPU runs, the full model and the `no_adaptive_phi` ablation
+  both used φ = 0.85, so their difference in the ablation table (Tabel 4.10) is likely
+  run-to-run noise rather than the effect of adaptive φ. **Changes training behavior on GPU;
+  effect not measured** (phase C).
+- **S3** — `load_interactions` used the python-engine sniffer (`sep=None`) with a
+  `delim_whitespace=True` fallback. The sniffer parses the datasets correctly but is slow, and
+  the fallback is dead code that raises `TypeError` in pandas 3, so any sniffer failure crashed
+  loading. Now `pd.read_csv(path, sep="\t")` (RecBole format, PLAN D11). **Deviation from
+  SPEC §4 S3** (`sep=r"\s+"`): that fails on `steam.inter` with
+  `ParserError: Expected 11 fields in line 25, saw 13` (fields contain spaces); re-checked
+  2026-12-04. Column detection, reindexing and the `debug` subset are unchanged; no filtering
+  was added.
+
+  Dataset check (one run of `load_interactions` on the T9 code, 2026-12-04; 3.3 s and 0.9 GB
+  peak RSS for all three; yelp not loaded):
+
+  | Dataset | users | items | inter | `user_idx.max()+1` | `item_idx.max()+1` | Tabel 3.1 (user / item / inter) |
+  |---|---|---|---|---|---|---|
+  | ml-1m | 6040 | 3706 | 1000209 | 6040 | 3707 | 6041 / 3707 / 1000209 |
+  | lfm1b-tracks | 5358 | 6629 | 845942 | 5358 | 6630 | 5359 / 6630 / 845942 |
+  | steam | 26247 | 9327 | 341270 | 26247 | 9328 | 26248 / 9328 / 341270 |
+
+  Conclusion on the "+1 because of PAD" hypothesis: interactions match exactly. Items:
+  **confirmed** — Tabel 3.1 = unique items + 1 = `item_idx.max()+1`, i.e. it counts PAD
+  (index 0). Users: Tabel 3.1 is also unique users + 1 for all three datasets, but this loader
+  has no PAD user (`user_idx` is 0-based, `user_idx.max()+1` = unique users), so the user +1
+  is **not explained by this code**. Likely explanation: RecBole's `[PAD]` convention, which
+  reserves id 0 for both the user and the item field (not verified).
+- **S2** — `crop` and `reorder` built `items + pad` (right padding), while the rest of the
+  pipeline (`last_nonzero`, the TRM padding mask, the session graph) assumes left padding.
+  Example: crop of `[0,0,3,4,5]` keeping `[3,4]` gave `[3,4,0,0,0]`, now `[0,0,0,3,4]`. Now
+  `pad + items`; probabilities, window and `crop_min` are unchanged. Not in the default
+  `da_methods` (`nd, mask, gn`), so default training is unaffected. Interpretation of SPEC §4
+  S2 ("semua augmentasi mempertahankan item terbaru di posisi akhir"): tested literally for
+  crop/reorder (last position real, items contiguous at the right end); nd/mask may drop the
+  last item by design, so for them the test checks only that items are not shifted.
+- **S1** — the CL view ignored the padding mask. `goaa` ran `model.trm(x)` without
+  `src_key_padding_mask` (its anchor was already masked through `forward_trm`), and
+  `Trainer.compute_cl_terms` read the augmented TRM representation as `model.trm(x)[:, -1]`,
+  also unmasked, i.e. a PAD position for any row whose last position is PAD (nd/mask holes).
+  Both now go through `model.encode_trm_from_emb(emb, seq_aug)`, which applies the mask and
+  `last_nonzero` (B4). Example (tiny model, no augmentation, zero-step GOAA, rows
+  `[1,2,3,4,0]`, `[0,1,2,3,4]`, `[0,0,5,6,7]`, `[8,9,0,10,0]`): `cl_trm` 1.1157 (before) vs
+  0.4404 (after, = loss with the view's masked representation). Changing the PAD embedding no
+  longer changes GOAA's output at real positions. **Changes training behavior** (CL term).
+- **B5** (found during T2b, SPEC amendment 2026-12-04) — after warm-up, `cl_lambda` used
+  `base·(1−cos(πx))/2`, which *rises* from 0 to `base` instead of decaying (thesis §3.11:
+  "warm-up dan cosine decay"; Pers. 2-27 uses `(1+cos)/2`). Now `base·(1+cos(πx))/2`,
+  x = (epoch−warmup)/(total−warmup); the warm-up, `cl_weight`, `cl_warmup_epochs` and the lr
+  scheduler are unchanged. λ_CL with 30 epochs, warm-up 2, base 0.1:
+
+  | epoch | before | after |
+  |---|---|---|
+  | 2 | 0.10000 | 0.10000 |
+  | 3 | 0.00031 | 0.09969 |
+  | 4 | 0.00125 | 0.09875 |
+  | 10 | 0.01883 | 0.08117 |
+  | 16 | 0.05000 | 0.05000 |
+  | 29 | 0.09969 | 0.00031 |
+  | 30 | 0.10000 | 0.00000 |
+
+  **Changes training behavior; effect not measured** (rule 2). The hypothesis that the old
+  schedule explains Steam's best epoch 4 and `no_cl` ≈ baseline (Tabel 4.6) is in the phase C
+  backlog.
+- **B3** — debiased InfoNCE (AQF). Before: `alpha_pos` was computed but never used, and
+  `alpha_neg` also weighted the positive pair (diagonal of `alpha_mat[:B, B:]`), so a
+  filtered positive left the denominator and the loss could go negative (B=1 with
+  `alpha_neg = [0]`: `log(1e-12) + s⁺/τ ≈ −27.6 + s⁺/τ`, e.g. −30.5). Now (PLAN D4):
+
+  ```
+  l_i = -log( e^{s(i,i⁺)/τ} / ( e^{s(i,i⁺)/τ} + Σ_{k≠i, k same view} e^{s(i,k)/τ} + Σ_{k≠i⁺, k other view} α_neg[k]·e^{s(i,k)/τ} ) )
+  L   = Σ_i α_pos[i]·l_i / max(1, Σ_i α_pos[i])
+  ```
+
+  - the positive pair and the intra-view negatives always stay in the denominator, so
+    `l_i ≥ 0`; `alpha_neg` only filters **cross-view** negatives (same threshold as before:
+    quantile `phi_quantile` of the average similarity, or `phi` when `adaptive_phi=False`);
+  - `alpha_pos[i] = cos(z_i, z̃_i) ≥ quantile(cos(z, z̃), pos_quantile)`: an anchor whose own
+    positive is unusually dissimilar is dropped from the mean; always quantile-based, also when
+    `adaptive_phi=False` (D9); no active anchor → loss 0 (still differentiable).
+  - **New parameter** `pos_quantile = 0.1` (`Config`, `configs/base.json`; not in the
+    thesis). With the legacy definition (same threshold), excluding anchors would drop about
+    70% of them. `pos_quantile=0.1` drops about 10% of anchors per batch by construction and
+    **has not been measured**; the `pos_quantile ∈ {0, 0.1}` comparison (0 = thesis behavior)
+    is required in phase C.
+- **B2** — `goaa` (GOAA) called `model.eval()` and never restored the mode. Because
+  `run_training` calls `model.train()` only at the start of each epoch, every batch after the
+  first one in an epoch ran with dropout off. `goaa` now saves `model.training` and restores
+  it in a `try/finally`, so the mode is restored also when GOAA raises.
+- **B1** — the GNN branch did not use the graph structure: `A` rows were indexed by unique
+  node while `hidden` was indexed by sequence position (left-padded), and `A_in` was not
+  transposed, so the last item's node never received messages. Example `[0,0,1,2,3]`: the old
+  `A[2, :5]` (last item) was all 0, and changing the item before the last (`2 → 7`) left the
+  GNN output bit-identical. Now SR-GNN style: `session_graph` returns `(alias, A, nodes)`, the
+  GNN propagates over unique-item embeddings (`item_emb(nodes)`), and `alias` maps nodes back
+  to positions before `last_nonzero`; `A_in = (uA / colsum).T` (row i = incoming neighbours).
+  Differences kept or introduced (PLAN D10):
+  - **changed vs. notebook:** a single repeated item (`[0,0,0,5,5]`) now gets a self-loop, as in
+    SR-GNN; the notebook returned `A = 0` whenever there was ≤ 1 unique item;
+  - **kept from the thesis, differs from SR-GNN:** edge weights are transition counts, not
+    binary edges (Pers. 2-15);
+  - **kept from the thesis, differs from SR-GNN:** items are linked across PAD holes left by
+    nd/mask, because PAD is dropped before building transitions (Pers. 2-31).
+- **B4** — `last_nonzero` took index `count(nonzero) − 1`, which is only correct for right
+  padding; the data is left-padded, so short or holed sequences read a PAD position.
+  Examples: `[0,0,0,7,9]` → position 1 (old) vs 4 (new); `[0,3,0,5,0]` → 1 vs 3. Now the last
+  non-PAD position (`argmax(mask · arange(L))`; an all-PAD row → 0). Affects `forward_trm`,
+  `forward_gnn` and evaluation for every sequence shorter than `seq_len` or with holes.
+- **Augmentation never empties a non-empty sequence (D12)** — `augment` no longer empties a sequence that has items: if nd/mask drop every item,
+  the original's last non-PAD item is restored at its position. **Changes training
+  behavior:** for a length-1 prefix, the chance of being emptied was 1 − 0.9·0.9 ≈ 19%
+  (nd 0.1, then mask 0.1).
+- **No NaN / crash for all-PAD rows in the TRM encoder (D14)** — `encode_trm_from_emb` unmasks the last position for all-PAD rows only. Before: NaN
+  for such rows in eval + `no_grad` (nested-tensor fast path, torch 2.14.1) and
+  `RuntimeError: to_padded_tensor: at least one constituent tensor should have non-zero numel`
+  when the whole batch is all-PAD. Rows with items are unaffected (verified bit-identical
+  with and without an all-PAD row in the batch, with and without `no_grad`).

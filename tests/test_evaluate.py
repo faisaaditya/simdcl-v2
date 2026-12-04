@@ -1,0 +1,123 @@
+"""Full-sort evaluation (notebook cell 15; S4)."""
+
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+import torch
+from torch import nn
+
+from simdcl.config import Config
+from simdcl.evaluate import BLOCKED_SCORE, evaluate_fullsort
+
+N_ITEMS = 20
+TARGET = 2
+TARGET_SCORE = 100.0
+SEEN_SCORE = 50.0
+HISTORY = [1, 2, 3, TARGET]  # test target 2 was already seen at position 1
+CPU = torch.device("cpu")
+BASE_JSON = Path(__file__).resolve().parents[1] / "configs" / "base.json"
+
+
+class FixedScoreModel(nn.Module):
+    """Stub recommender: the same scores for every user, PAD blocked as in SimDCLDualView."""
+
+    def __init__(self):
+        super().__init__()
+        score = torch.tensor([float(N_ITEMS - i) for i in range(N_ITEMS)])
+        score[0] = BLOCKED_SCORE
+        score[1] = score[3] = SEEN_SCORE
+        score[TARGET] = TARGET_SCORE
+        self.register_buffer("score", score)
+
+    def forward(self, seq):
+        rep = torch.zeros(seq.size(0), 1)
+        return rep, rep, rep
+
+    def rec_logits(self, seq_repr):
+        return self.score.expand(seq_repr.size(0), -1).clone()
+
+
+def _frames(histories):
+    history = pd.DataFrame(
+        [(u, item) for u, items in histories.items() for item in items], columns=["user_idx", "item_idx"]
+    )
+    split = pd.DataFrame([(u, items[-1]) for u, items in histories.items()], columns=["user_idx", "item_idx"])
+    return split, history
+
+
+def test_exclude_seen_true_blocks_repeat(tiny_cfg):
+    """
+    Given a test target that is already in the user's history and scored highest
+    When evaluate_fullsort with exclude_seen=True (thesis behavior)
+    Then the target is blocked and ranks below the 16 unblocked items, so HR@10 = NDCG@10 = 0 —
+    repeat targets can never be hit in this mode (S4).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(exclude_seen=True)
+    split, history = _frames({0: HISTORY})
+
+    # Act
+    res = evaluate_fullsort(FixedScoreModel(), split, history, cfg, CPU)
+
+    # Assert
+    assert res.hr[10] == 0.0
+    assert res.ndcg[10] == 0.0
+
+
+def test_exclude_seen_false_allows_repeat(tiny_cfg):
+    # Arrange
+    TOP_RANK = 1
+    cfg = tiny_cfg.with_overrides(exclude_seen=False)
+    split, history = _frames({0: HISTORY})
+
+    # Act
+    res = evaluate_fullsort(FixedScoreModel(), split, history, cfg, CPU)
+
+    # Assert
+    assert res.hr[5] == 1.0
+    assert res.ndcg[5] == pytest.approx(1.0)
+    assert res.per_user["rank"].tolist() == [TOP_RANK]
+
+
+def test_per_user_rows(tiny_cfg):
+    # Arrange
+    histories = {0: HISTORY, 1: [4, 5, 6], 2: [7, 8, 9, 10]}
+    expected_columns = ["user_idx", "rank"] + [f"ndcg@{k}" for k in tiny_cfg.topks]
+    split, history = _frames(histories)
+
+    # Act
+    res = evaluate_fullsort(FixedScoreModel(), split, history, tiny_cfg, CPU)
+
+    # Assert
+    assert list(res.per_user.columns) == expected_columns
+    assert sorted(res.per_user["user_idx"]) == sorted(histories)
+
+
+def test_config_default_exclude_seen_true():
+    # Act
+    base = json.loads(BASE_JSON.read_text())
+
+    # Assert: default = thesis behavior
+    assert Config().exclude_seen is True
+    assert base["exclude_seen"] is True
+
+
+def test_exclude_seen_true_keeps_unseen_target(tiny_cfg):
+    """
+    Given a test target the user has not seen before, scored highest
+    When evaluate_fullsort with exclude_seen=True (thesis default)
+    Then it ranks first — only hist[:-1] may be blocked; blocking the target itself would give
+    HR = 0 for every user in the default mode.
+    """
+    # Arrange
+    TOP_RANK = 1
+    cfg = tiny_cfg.with_overrides(exclude_seen=True)
+    split, history = _frames({0: [1, 3, 4, TARGET]})
+
+    # Act
+    res = evaluate_fullsort(FixedScoreModel(), split, history, cfg, CPU)
+
+    # Assert
+    assert res.per_user["rank"].tolist() == [TOP_RANK]

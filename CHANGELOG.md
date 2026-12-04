@@ -73,6 +73,20 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Fixed
 
+- **B1** — the GNN branch did not use the graph structure: `A` rows were indexed by unique
+  node while `hidden` was indexed by sequence position (left-padded), and `A_in` was not
+  transposed, so the last item's node never received messages. Example `[0,0,1,2,3]`: the old
+  `A[2, :5]` (last item) was all 0, and changing the item before the last (`2 → 7`) left the
+  GNN output bit-identical. Now SR-GNN style: `session_graph` returns `(alias, A, nodes)`, the
+  GNN propagates over unique-item embeddings (`item_emb(nodes)`), and `alias` maps nodes back
+  to positions before `last_nonzero`; `A_in = (uA / colsum).T` (row i = incoming neighbours).
+  Differences kept or introduced (PLAN D10):
+  - **changed vs. notebook:** a single repeated item (`[0,0,0,5,5]`) now gets a self-loop, as in
+    SR-GNN; the notebook returned `A = 0` whenever there was ≤ 1 unique item;
+  - **kept from the thesis, differs from SR-GNN:** edge weights are transition counts, not
+    binary edges (Pers. 2-15);
+  - **kept from the thesis, differs from SR-GNN:** items are linked across PAD holes left by
+    nd/mask, because PAD is dropped before building transitions (Pers. 2-31).
 - **B4** — `last_nonzero` took index `count(nonzero) − 1`, which is only correct for right
   padding; the data is left-padded, so short or holed sequences read a PAD position.
   Examples: `[0,0,0,7,9]` → position 1 (old) vs 4 (new); `[0,3,0,5,0]` → 1 vs 3. Now the last

@@ -1,7 +1,6 @@
 """Dual-view model: Transformer (SASRec-style) + SR-GNN (notebook cells 5 and 10).
 
-B4 fixed (T3). Faithful port otherwise: B1 (forward_gnn uses the position-indexed
-legacy graph) is still present; fixed in T4.
+B4 fixed (T3), B1 fixed (T4).
 Attribute names match the notebook so state_dict keys are identical.
 """
 
@@ -125,10 +124,11 @@ class SimDCLDualView(nn.Module):
         return self.encode_trm_from_emb(self.item_emb(seq), seq)
 
     def forward_gnn(self, seq: Tensor) -> Tensor:
-        items_emb = self.item_emb(seq)
-        A = batch_graph(seq)
-        hidden = self.gnn(A, items_emb)
-        return last_nonzero(hidden, seq)
+        """SR-GNN over unique items, mapped back to positions via alias (B1)."""
+        alias, A, nodes = batch_graph(seq)
+        h = self.gnn(A, self.item_emb(nodes))  # per node
+        h_pos = h.gather(1, alias.unsqueeze(-1).expand(-1, -1, h.size(-1)))  # back to positions
+        return last_nonzero(h_pos, seq)
 
     def forward(self, seq: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         trm_out = self.forward_trm(seq)

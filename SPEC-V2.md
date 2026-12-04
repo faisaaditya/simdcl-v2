@@ -84,6 +84,12 @@ simdcl-v2/
 - `test_positive_always_in_denominator`.
 - `test_alpha_pos_changes_loss`: mengubah `alpha_pos` mengubah nilai loss.
 
+### B5 — Jadwal λ_CL naik setelah warm-up, bukan cosine decay
+**Masalah:** setelah warm-up, `paper_adaptive_lambda` memakai `cosine_schedule` = `base·(1−cos(πx))/2`, yang **naik** dari 0 ke `base`. Skripsi §3.11 menulis "Bobot contrastive loss λCL juga memiliki jadwal warm-up dan cosine decay tersendiri", dan rumus lr (Pers. 2-27) memakai `(1+cos)/2`. Akibatnya (30 epoch, warm-up 2, base 0,1) λ_CL = 0,1 di epoch 2, ≈0,0003 di epoch 3, ≈0,0013 di epoch 4, lalu naik lagi ke 0,1 di epoch 30: CL hampir mati di awal training.
+**Perbaikan:** setelah warm-up, `λ = base·(1+cos(πx))/2` dengan `x = (epoch−warmup)/(total−warmup)`; warm-up linear tidak berubah.
+**Tes:** `test_cl_lambda_warmup_unchanged`, `test_cl_lambda_never_exceeds_base_after_warmup`, `test_cl_lambda_decreases_monotonically_after_warmup`, `test_cl_lambda_reaches_zero_at_last_epoch`.
+**Catatan:** dampak yang dihipotesiskan (Steam terbaik di epoch 4; `no_cl` ≈ baseline di Tabel 4.6) belum diukur; diverifikasi di fase C.
+
 ## 4. Perbaikan sekunder
 
 | ID | Masalah | Perbaikan | Tes |

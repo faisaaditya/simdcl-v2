@@ -28,6 +28,10 @@ Every behavior change gets an entry here (CLAUDE.md rule 5).
   unconditionally, i.e. bf16 autocast on CPU). CUDA behavior is unchanged.
 - `metrics.csv` no longer has the notebook's `config` column (JSON per row); the config is in
   `config.json` next to it.
+- An empty training loader no longer crashes: `lambda_cl` is logged as 0 and the epoch averages
+  divide by at least 1 (the notebook raised `NameError` on `lam`).
+- tqdm progress bars replaced by one `print` line per epoch (loss, val HR@10/NDCG@10, time);
+  evaluation prints nothing.
 
 #### Hyperparameters (`configs/base.json`)
 
@@ -68,3 +72,11 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 | `deterministic` | false | notebook behavior |
 
 ### Fixed
+
+### Known issues
+
+- **B5** (found during T2b, SPEC amendment 2026-12-04): after warm-up, `cl_lambda` uses
+  `base·(1−cos(πx))/2`, which *rises* from 0 to `base` instead of decaying (thesis §3.11:
+  "warm-up dan cosine decay"; Pers. 2-27 uses `(1+cos)/2`). With 30 epochs, warm-up 2,
+  base 0.1: λ = 0.1 (epoch 2) → 0.00031 (epoch 3) → 0.00125 (epoch 4) → 0.0188 (epoch 10)
+  → 0.1 (epoch 30). Fix scheduled as task T6b.

@@ -6,7 +6,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from simdcl.contrastive import debiased_info_nce, object_filtering
+from simdcl.contrastive import adaptive_phi, debiased_info_nce, object_filtering
 
 TAU = 0.2
 BATCH = 8
@@ -229,3 +229,42 @@ def test_adaptive_phi_false_only_changes_negatives():
     assert thr == PHI
     assert torch.equal(alpha_neg, (avg_sim < PHI).float())
     assert torch.equal(alpha_pos, alpha_pos_adaptive)
+
+
+def test_adaptive_phi_handles_half_precision_input():
+    """
+    Given similarities in fp16, as produced by a matmul under CUDA autocast
+    When adaptive_phi
+    Then it returns the real quantile, not base_phi — B6: torch.quantile rejects fp16, and the
+    old catch-all fallback silently turned adaptive phi into a fixed phi=0.85 on every AMP run.
+    """
+    # Arrange
+    gen = torch.Generator().manual_seed(0)
+    sims = torch.rand(256, generator=gen).half()
+    expected = torch.quantile(sims.float(), PHI_QUANTILE).item()
+
+    # Act
+    thr = adaptive_phi(sims, base_phi=PHI, quantile=PHI_QUANTILE)
+
+    # Assert
+    assert thr == pytest.approx(expected)
+    assert thr != PHI
+
+
+def test_adaptive_phi_raises_on_invalid_quantile():
+    # Arrange
+    INVALID_QUANTILE = 1.5
+    sims = torch.rand(BATCH, generator=torch.Generator().manual_seed(0))
+
+    # Act / Assert: errors propagate instead of silently returning base_phi (B6)
+    with pytest.raises(RuntimeError):
+        adaptive_phi(sims, base_phi=PHI, quantile=INVALID_QUANTILE)
+
+
+@pytest.mark.parametrize("sims", [torch.empty(0), torch.full((BATCH,), float("nan"))], ids=["empty", "all_nan"])
+def test_adaptive_phi_falls_back_on_empty_or_non_finite(sims):
+    # Act
+    thr = adaptive_phi(sims, base_phi=PHI, quantile=PHI_QUANTILE)
+
+    # Assert
+    assert thr == PHI

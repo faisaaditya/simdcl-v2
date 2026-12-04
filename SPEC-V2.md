@@ -95,6 +95,12 @@ simdcl-v2/
 **Tes:** `test_cl_lambda_warmup_unchanged`, `test_cl_lambda_never_exceeds_base_after_warmup`, `test_cl_lambda_decreases_monotonically_after_warmup`, `test_cl_lambda_reaches_zero_at_last_epoch`.
 **Catatan:** dampak yang dihipotesiskan (Steam terbaik di epoch 4; `no_cl` ≈ baseline di Tabel 4.6) belum diukur; diverifikasi di fase C.
 
+### B6 — Adaptive φ mati diam-diam pada run GPU dengan AMP
+**Masalah:** di bawah autocast CUDA, `avg_sim` bertipe fp16; `torch.quantile` hanya menerima float32/float64 dan melempar `RuntimeError`, yang ditangkap `except Exception` di `adaptive_phi` lalu dikembalikan sebagai `phi = 0,85` tanpa peringatan. Semua run CUDA+AMP (termasuk notebook skripsi) memakai φ tetap 0,85 (terkonfirmasi di RTX 5060, 2026-12-04). Tes CPU tidak menangkapnya karena AMP mati di CPU.
+**Perbaikan:** cast `sims` ke float32 sebelum `quantile`; fallback ke `phi` hanya untuk input kosong atau hasil non-finite, error lain diteruskan.
+**Tes:** `test_adaptive_phi_handles_half_precision_input`, `test_adaptive_phi_raises_on_invalid_quantile`, `test_adaptive_phi_falls_back_on_empty_or_non_finite`.
+**Catatan:** pada run GPU skripsi, model penuh dan ablasi `no_adaptive_phi` sama-sama memakai φ = 0,85, sehingga selisih keduanya di tabel ablasi (Tabel 4.10) kemungkinan hanya variasi antar-run; belum diukur, diverifikasi di fase C.
+
 ## 4. Perbaikan sekunder
 
 | ID | Masalah | Perbaikan | Tes |

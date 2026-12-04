@@ -1,26 +1,26 @@
 """Debiasing (AQF) and contrastive learning (notebook cell 11).
 
-B2 fixed (T5), B3 fixed (T6), S1 fixed (T7).
+B2 fixed (T5), B3 fixed (T6), S1 fixed (T7), B6 fixed (T12).
 """
 
-import numpy as np
+import math
+
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 
 
-
 def adaptive_phi(sims: Tensor, base_phi: float, quantile: float) -> float:
-    """Per-batch quantile threshold; falls back to base_phi when empty or not finite."""
+    """Per-batch quantile threshold; falls back to base_phi only when empty or not finite.
+
+    B6: sims are cast to float32 first. Under CUDA autocast they are fp16, which torch.quantile
+    rejects; the notebook's catch-all `except` then returned base_phi on every AMP run. Other
+    errors now propagate.
+    """
     if sims.numel() == 0:
         return base_phi
-    try:
-        phi = torch.quantile(sims.detach(), quantile).item()
-        if not np.isfinite(phi):
-            return base_phi
-        return float(phi)
-    except Exception:
-        return base_phi
+    phi = torch.quantile(sims.detach().float(), quantile).item()
+    return phi if math.isfinite(phi) else base_phi
 
 
 def object_filtering(orig: Tensor, aug: Tensor, phi: float, adaptive: bool,

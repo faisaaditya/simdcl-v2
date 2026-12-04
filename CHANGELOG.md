@@ -81,6 +81,19 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Fixed
 
+- **B6** (found in code review, SPEC amendment 2026-12-04) — under CUDA autocast,
+  `avg_sim = (a @ o.t()).mean(1)` is fp16; `torch.quantile` rejects fp16 with `RuntimeError`,
+  and `adaptive_phi`'s catch-all `except Exception` silently returned `phi = 0.85`. Every
+  CUDA+AMP run, **the thesis notebook included**, therefore used a fixed φ = 0.85 for the
+  negative filter (`alpha_neg`); `pos_quantile` filtering was unaffected (`s_pos` stays fp32).
+  Confirmed on the RTX 5060 by the developer (AMP → 0.85); on CPU, the same fp16 input gave
+  0.85 before vs the real quantile after (e.g. 0.681 in the test). CPU tests could not see it
+  because AMP is off on CPU (D7). Now `adaptive_phi` casts to float32 before `quantile`, falls
+  back to `phi` only for empty input or a non-finite result, and lets other errors propagate.
+  **Impact on the thesis:** in the GPU runs, the full model and the `no_adaptive_phi` ablation
+  both used φ = 0.85, so their difference in the ablation table (Tabel 4.10) is likely
+  run-to-run noise rather than the effect of adaptive φ. **Changes training behavior on GPU;
+  effect not measured** (phase C).
 - **S3** — `load_interactions` used the python-engine sniffer (`sep=None`) with a
   `delim_whitespace=True` fallback. The sniffer parses the datasets correctly but is slow, and
   the fallback is dead code that raises `TypeError` in pandas 3, so any sniffer failure crashed

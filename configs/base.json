@@ -36,6 +36,7 @@
   "patience": 10,
   "phi": 0.85,
   "phi_quantile": 0.7,
+  "pos_quantile": 0.1,
   "seed": 42,
   "seq_len": 20,
   "tau": 0.2,

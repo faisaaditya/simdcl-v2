@@ -43,6 +43,7 @@ class Config:
     phi: float = 0.85
     adaptive_phi: bool = True
     phi_quantile: float = 0.7
+    pos_quantile: float = 0.1  # B3 / PLAN D4: not in the thesis, not measured yet
     early_stopping: bool = True
     patience: int = 10
     amp: bool = True

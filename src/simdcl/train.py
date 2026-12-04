@@ -87,7 +87,8 @@ class Trainer:
 
     def _filter(self, orig, aug):
         c = self.cfg
-        return object_filtering(orig, aug, phi=c.phi, adaptive=c.adaptive_phi, quantile=c.phi_quantile)
+        return object_filtering(orig, aug, phi=c.phi, adaptive=c.adaptive_phi,
+                                quantile=c.phi_quantile, pos_quantile=c.pos_quantile)
 
     def compute_cl_terms(self, seq, trm_repr, gnn_repr):
         cfg, model = self.cfg, self.model

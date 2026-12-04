@@ -73,6 +73,27 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Fixed
 
+- **B3** — debiased InfoNCE (AQF). Before: `alpha_pos` was computed but never used, and
+  `alpha_neg` also weighted the positive pair (diagonal of `alpha_mat[:B, B:]`), so a
+  filtered positive left the denominator and the loss could go negative (B=1 with
+  `alpha_neg = [0]`: `log(1e-12) + s⁺/τ ≈ −27.6 + s⁺/τ`, e.g. −30.5). Now (PLAN D4):
+
+  ```
+  l_i = -log( e^{s(i,i⁺)/τ} / ( e^{s(i,i⁺)/τ} + Σ_{k≠i, k same view} e^{s(i,k)/τ} + Σ_{k≠i⁺, k other view} α_neg[k]·e^{s(i,k)/τ} ) )
+  L   = Σ_i α_pos[i]·l_i / max(1, Σ_i α_pos[i])
+  ```
+
+  - the positive pair and the intra-view negatives always stay in the denominator, so
+    `l_i ≥ 0`; `alpha_neg` only filters **cross-view** negatives (same threshold as before:
+    quantile `phi_quantile` of the average similarity, or `phi` when `adaptive_phi=False`);
+  - `alpha_pos[i] = cos(z_i, z̃_i) ≥ quantile(cos(z, z̃), pos_quantile)`: an anchor whose own
+    positive is unusually dissimilar is dropped from the mean; always quantile-based, also when
+    `adaptive_phi=False` (D9); no active anchor → loss 0 (still differentiable).
+  - **New parameter** `pos_quantile = 0.1` (`Config`, `configs/base.json`; not in the
+    thesis). With the legacy definition (same threshold), excluding anchors would drop about
+    70% of them. `pos_quantile=0.1` drops about 10% of anchors per batch by construction and
+    **has not been measured**; the `pos_quantile ∈ {0, 0.1}` comparison (0 = thesis behavior)
+    is required in phase C.
 - **B2** — `goaa` (GOAA) called `model.eval()` and never restored the mode. Because
   `run_training` calls `model.train()` only at the start of each epoch, every batch after the
   first one in an epoch ran with dropout off. `goaa` now saves `model.training` and restores

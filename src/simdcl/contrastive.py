@@ -1,8 +1,6 @@
 """Debiasing (AQF) and contrastive learning (notebook cell 11).
 
-B2 fixed (T5). Faithful port otherwise: bugs still present —
-  B3: alpha_pos is computed but unused, and alpha_neg also covers the positive pair
-      on the diagonal of alpha_mat[:B, B:] (fixed in T6);
+B2 fixed (T5), B3 fixed (T6). Faithful port otherwise: bug still present —
   S1: goaa() runs model.trm without a padding mask (fixed in T7).
 """
 
@@ -28,15 +26,22 @@ def adaptive_phi(sims: Tensor, base_phi: float, quantile: float) -> float:
 
 
 def object_filtering(orig: Tensor, aug: Tensor, phi: float, adaptive: bool,
-                     quantile: float) -> tuple[Tensor, Tensor, float]:
-    """= object_filtering_pos_neg. Returns (alpha_pos, alpha_neg, threshold)."""
+                     quantile: float, pos_quantile: float) -> tuple[Tensor, Tensor, float]:
+    """= object_filtering_pos_neg (AQF, B3 fixed, PLAN D4/D9). Returns (alpha_pos, alpha_neg, thr).
+
+    alpha_neg[k] = avg_k cos(aug_k, orig) < thr, thr = quantile of avg_sim (adaptive) or phi:
+        candidate aug_k is a valid cross-view negative.
+    alpha_pos[i] = cos(orig_i, aug_i) >= quantile(cos(orig, aug), pos_quantile), always
+        quantile-based (D9): anchor i keeps its positive. pos_quantile=0 keeps every anchor.
+    """
     o = F.normalize(orig, dim=1)
     a = F.normalize(aug, dim=1)
-    sim_matrix = torch.mm(a, o.t())  # [B_aug, B_orig]
-    avg_sim = sim_matrix.mean(dim=1)  # [B_aug]
+    avg_sim = (a @ o.t()).mean(dim=1)  # [B_aug], as legacy
     thr = adaptive_phi(avg_sim, base_phi=phi, quantile=quantile) if adaptive else phi
-    alpha_pos = (avg_sim >= thr).float()
     alpha_neg = (avg_sim < thr).float()
+    s_pos = (a * o).sum(dim=1)  # [B] cos(z_i, z~_i)
+    thr_pos = adaptive_phi(s_pos, base_phi=-1.0, quantile=pos_quantile)
+    alpha_pos = (s_pos >= thr_pos).float()
     return alpha_pos, alpha_neg, float(thr)
 
 
@@ -84,25 +89,32 @@ def goaa(model, original_seq: Tensor, augmented_seq: Tensor,
 def debiased_info_nce(z_i: Tensor, z_j: Tensor, tau: float,
                       alpha_pos=None, alpha_neg=None,
                       alpha_pos2=None, alpha_neg2=None) -> Tensor:
-    """= debiased_contrastive_loss_2b (SimCLR 2B InfoNCE with per-anchor alpha). Legacy: B3 present."""
+    """= debiased_contrastive_loss_2b, SimCLR 2B InfoNCE with AQF weights (B3 fixed, PLAN D4).
+
+    l_i = -log( e^{s(i,i+)/t} / ( e^{s(i,i+)/t} + sum_{k!=i, same view} e^{s(i,k)/t}
+                                 + sum_{k!=i+, other view} alpha_neg[k] e^{s(i,k)/t} ) )
+    L   = sum_i alpha_pos[i] l_i / max(1, sum_i alpha_pos[i])
+
+    alpha_neg (z_i anchors) / alpha_neg2 (z_j anchors) only filter cross-view negatives; the
+    positive pair and intra-view negatives always stay in the denominator, so l_i >= 0.
+    alpha_pos / alpha_pos2 drop anchors from the mean; no active anchor gives 0.
+    """
     B = z_i.size(0)
-    z = torch.cat([z_i, z_j], dim=0)  # [2B, D]
-    z = F.normalize(z, dim=1)
-    sim = torch.mm(z, z.t())  # [2B, 2B]
-    logits = sim / tau
-    mask = torch.eye(2 * B, device=z.device, dtype=torch.bool)
-    logits = logits.masked_fill(mask, -1e4)
-
-    pos_scores = torch.sum(z[:B] * z[B:], dim=-1)  # [B]
-    pos_scores = torch.cat([pos_scores, pos_scores], dim=0)  # [2B]
-    pos_exp = torch.exp(pos_scores / tau).clamp_min(1e-12)
-
-    alpha_mat = torch.ones((2 * B, 2 * B), device=z.device)
-    if (alpha_neg is not None) and (alpha_neg2 is not None):
-        alpha_mat[:B, B:] = alpha_neg.view(1, -1).expand(B, -1)
-        alpha_mat[B:, :B] = alpha_neg2.view(1, -1).expand(B, -1)
-
-    exp_logits = torch.exp(logits).clamp_min(1e-12)
-    denom = (exp_logits * alpha_mat).sum(dim=1).clamp_min(1e-12)
-    loss = -torch.log(pos_exp / denom)
-    return loss.mean()
+    z = F.normalize(torch.cat([z_i, z_j], dim=0), dim=1)  # [2B, D]
+    logits = (z @ z.t()) / tau
+    eye = torch.eye(2 * B, dtype=torch.bool, device=z.device)
+    w = torch.ones(2 * B, 2 * B, device=z.device, dtype=logits.dtype)  # intra-view: weight 1
+    if alpha_neg is not None and alpha_neg2 is not None:
+        w[:B, B:] = alpha_neg.view(1, -1).expand(B, -1)  # cross-view candidates only
+        w[B:, :B] = alpha_neg2.view(1, -1).expand(B, -1)
+    idx = torch.arange(B, device=z.device)
+    w[idx, idx + B] = 1.0  # positive pair always in the denominator
+    w[idx + B, idx] = 1.0
+    w = w.masked_fill(eye, 0.0)  # never include self
+    pos = torch.cat([logits[idx, idx + B], logits[idx + B, idx]])
+    masked = logits.masked_fill(w == 0, float("-inf")) + torch.log(w.clamp_min(1e-12))
+    per_anchor = torch.logsumexp(masked, dim=1) - pos  # >= 0: pos is a term of the denominator
+    a = torch.ones(2 * B, device=z.device, dtype=logits.dtype)
+    if alpha_pos is not None and alpha_pos2 is not None:
+        a = torch.cat([alpha_pos, alpha_pos2]).to(logits.dtype)
+    return (a * per_anchor).sum() / a.sum().clamp_min(1.0)

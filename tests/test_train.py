@@ -376,3 +376,31 @@ def test_optimized_matches_reference_validation_metrics(tiny_cfg, inter_file, tm
     optimized = pd.read_csv(tmp_path / "w2" / "metrics.csv").drop(columns=TIMING_COLUMNS)
     pd.testing.assert_frame_equal(optimized, reference, check_exact=True)
     assert calls["n"] < calls_reference
+
+
+DISK_FULL = "injected per_user_test.csv write failure"
+
+
+def test_test_json_written_last(tiny_cfg, inter_file, tmp_path, monkeypatch):
+    """
+    Given a run whose per_user_test.csv write fails (disk full, kill)
+    When run_training raises
+    Then test.json does not exist — test.json is the runner's "finished" marker, so it must be
+    written after every other output (code review finding C3).
+    """
+    # Arrange
+    original_to_csv = pd.DataFrame.to_csv
+
+    def failing_to_csv(self, path=None, *args, **kwargs):
+        if path is not None and str(path).endswith("per_user_test.csv"):
+            raise OSError(DISK_FULL)
+        return original_to_csv(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", failing_to_csv)
+
+    # Act
+    with pytest.raises(OSError, match=DISK_FULL):
+        run_training(tiny_cfg, inter_file, tmp_path, torch.device("cpu"))
+
+    # Assert
+    assert not (tmp_path / "test.json").exists()

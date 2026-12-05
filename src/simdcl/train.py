@@ -291,14 +291,15 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
 
 
 def _write_test_outputs(out_dir: Path, test: EvalResult, model, **extra) -> None:
-    """test.json (hr, ndcg, n_params = trainable parameters (phase B D10), extra keys) and
-    per_user_test.csv."""
+    """per_user_test.csv, then test.json (hr, ndcg, n_params = trainable parameters (phase B
+    D10), extra keys). test.json is the runner's "finished" marker, so it is written last (code
+    review C3)."""
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    test.per_user.to_csv(out_dir / "per_user_test.csv", index=False)
     (out_dir / "test.json").write_text(json.dumps(
         {"hr": {str(k): v for k, v in test.hr.items()},
          "ndcg": {str(k): v for k, v in test.ndcg.items()},
          "n_params": n_params, **extra}, indent=2) + "\n")
-    test.per_user.to_csv(out_dir / "per_user_test.csv", index=False)
 
 
 def evaluate_checkpoint(cfg: Config, data_path: Path, ckpt: Path, out_dir: Path,

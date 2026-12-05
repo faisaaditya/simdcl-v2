@@ -132,7 +132,7 @@ def collect(results_root: Path, include_tags=()) -> tuple[pd.DataFrame, pd.DataF
     runs, per_user = [], []
     for seed_dir in sorted(Path(results_root).glob("*/*/seed*")):
         m = RUN_DIR_PATTERN.fullmatch(seed_dir.name)
-        if not m or not (seed_dir / "test.json").is_file():
+        if not m or not all((seed_dir / f).is_file() for f in ("test.json", "per_user_test.csv")):
             continue
         variant, _, tag = seed_dir.parent.name.partition("__")
         if _excluded(tag, include_tags):

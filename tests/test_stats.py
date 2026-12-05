@@ -486,3 +486,23 @@ def test_holm_ignores_nan_pvalues():
 
     # Assert
     np.testing.assert_allclose(adjusted, HOLM_WITH_NAN_EXPECTED)
+
+
+def test_collect_skips_run_without_per_user_csv(tmp_path):
+    """
+    Given Tier 1 runs plus a simdcl_single run with test.json but no per_user_test.csv (killed
+    between the two writes by older code)
+    When collect
+    Then that run is skipped instead of crashing read_csv (code review finding C3).
+    """
+    # Arrange
+    _write_runs(tmp_path, TIER1_RUNS)
+    partial = _write_run(tmp_path, DS, "simdcl_single", "", SHARED_SEED, np.full(TABLE_USERS, 0.1))
+    (partial / "per_user_test.csv").unlink()
+
+    # Act
+    runs, per_user = collect(tmp_path)
+
+    # Assert
+    assert "simdcl_single" not in set(runs["variant"])
+    assert len(runs) == len(TIER1_RUNS) * len(SEEDS)

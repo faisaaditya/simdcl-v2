@@ -3,6 +3,7 @@
 import csv
 
 import pandas as pd
+import pytest
 
 from simdcl.data import SeqDataset, leave_last_2_split, load_interactions
 
@@ -81,3 +82,44 @@ def test_loader_does_not_depend_on_sniffer(inter_file, monkeypatch):
 
     # Assert
     assert (df.user_idx.nunique(), df.item_idx.nunique(), len(df)) == (n_users, n_items, n_inter)
+
+
+def test_missing_user_column_raises(tmp_path):
+    # Arrange
+    path = tmp_path / "no_user.inter"
+    path.write_text("customer:token\titem_id:token\ttimestamp:float\nc1\ti1\t1.0\n")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="Cannot find user/item columns"):
+        load_interactions(path)
+
+
+# Interleaved users, no time column. Single-digit item tokens so the categorical (lexicographic)
+# item_idx order equals the digit order: i1 -> 1, i2 -> 2, i3 -> 3.
+NO_TIME_ROWS = [("ua", "i3"), ("ub", "i1"), ("ua", "i1"), ("ub", "i2"), ("ua", "i2")]
+EXPECTED_BY_USER = {  # user token -> (item_idx in file order, original row indices)
+    "ua": ([3, 1, 2], [0, 2, 4]),
+    "ub": ([1, 2], [1, 3]),
+}
+
+
+def test_missing_time_column_synthesizes_timestamp(tmp_path):
+    """
+    Given a .inter file with only user and item columns and interleaved users
+    When load_interactions
+    Then timestamp is the original row index and each user's items keep their file order — the
+    file order is the only time information left (T-9).
+    """
+    # Arrange
+    path = tmp_path / "no_time.inter"
+    path.write_text("user_id:token\titem_id:token\n" + "".join(f"{u}\t{i}\n" for u, i in NO_TIME_ROWS))
+    user_idx = {u: code for code, u in enumerate(sorted(EXPECTED_BY_USER))}
+
+    # Act
+    df = load_interactions(path)
+
+    # Assert
+    for user, (items, rows) in EXPECTED_BY_USER.items():
+        g = df[df.user_idx == user_idx[user]]
+        assert g.item_idx.tolist() == items
+        assert g.timestamp.tolist() == rows

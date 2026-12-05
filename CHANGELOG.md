@@ -10,6 +10,17 @@ entry states the decision it relies on.
 
 ### Changed
 
+- **T-6** (phase B, `SPEC-PHASE-B.md` §7) — **reverses** the phase A entry "An empty training
+  loader no longer crashes" below. `run_training` now raises
+  `ValueError("empty training loader: <n> samples < batch_size <b> (drop_last=True)")` when the
+  training set has fewer samples than `batch_size`, checked before the `DataLoader` is built.
+  Previous behavior: with 0 samples, `make_loader` (`shuffle=True`) already raised torch's
+  `ValueError: num_samples should be a positive integer value, but got num_samples=0`; with
+  1 … batch_size − 1 samples, `drop_last=True` gave an empty loader and the epoch averages
+  divided by `max(1, 0)`, so training ran without a single optimizer step and still wrote
+  `best.pt`. The epoch averages now divide by `len(train_loader)` (never 0 after the check).
+  Runs with at least `batch_size` training samples are unchanged.
+
 - Port data/graph/model code from the notebook into `src/simdcl` (`config.py`, `data.py`,
   `graph.py`, `models.py`). Notebook globals become a frozen `Config` dataclass passed as a
   parameter; `configs/base.json` = `Config()`. Behavior is unchanged, **bugs included**
@@ -91,6 +102,11 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   `model.rec_logits`. Default results are unchanged.
 
 ### Fixed
+
+- **T-8** (phase B, `SPEC-PHASE-B.md` §7) — `debiased_info_nce` silently ignored `alpha_neg`
+  when `alpha_neg2` was missing, and `alpha_pos` without `alpha_pos2` (and vice versa). A
+  one-sided pair now raises `ValueError("<name> and <name>2 must be given together")`. Calls
+  with both weights of a pair, or neither, are unchanged; `Trainer` always passes both pairs.
 
 - **B6** (found in code review, SPEC amendment 2026-12-04) — under CUDA autocast,
   `avg_sim = (a @ o.t()).mean(1)` is fp16; `torch.quantile` rejects fp16 with `RuntimeError`,

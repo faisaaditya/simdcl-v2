@@ -3,6 +3,7 @@
 import math
 
 import pandas as pd
+import pytest
 import torch
 
 import simdcl.train
@@ -68,3 +69,36 @@ def test_test_split_evaluated_once(inter_file, tiny_cfg, tmp_path, monkeypatch):
     # Assert
     n_val_epochs = len(pd.read_csv(out_dir / "metrics.csv"))
     assert len(calls) == n_val_epochs + TEST_EVALUATIONS_PER_RUN
+
+
+EMPTY_LOADER_BATCH_SIZE = 256
+EMPTY_LOADER_USERS = 3
+
+
+def _write_inter(path, n_users, n_interactions):
+    lines = ["user_id:token\titem_id:token\ttimestamp:float"]
+    lines += [f"u{u}\ti{u * n_interactions + t + 1}\t{float(t)}"
+              for u in range(n_users) for t in range(n_interactions)]
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+@pytest.mark.parametrize("n_interactions", [3, 6], ids=["0_samples", "9_samples"])
+def test_empty_loader_raises(tiny_cfg, tmp_path, n_interactions):
+    """
+    Given 3 users with 3 interactions (0 train samples) or 6 interactions (9 train samples) and
+    batch_size 256 with drop_last=True
+    When run_training
+    Then ValueError "empty training loader" is raised before training and no metrics.csv is
+    written — previously 0 samples raised torch's opaque num_samples error and 1 … batch_size − 1
+    samples ran without a single optimizer step but still wrote best.pt (T-6).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(batch_size=EMPTY_LOADER_BATCH_SIZE)
+    inter = _write_inter(tmp_path / "small.inter", EMPTY_LOADER_USERS, n_interactions)
+    out_dir = tmp_path / "run"
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="empty training loader"):
+        run_training(cfg, inter, out_dir, CPU)
+    assert not (out_dir / "metrics.csv").exists()

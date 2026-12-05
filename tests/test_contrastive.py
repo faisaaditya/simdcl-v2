@@ -268,3 +268,37 @@ def test_adaptive_phi_falls_back_on_empty_or_non_finite(sims):
 
     # Assert
     assert thr == PHI
+
+
+@pytest.mark.parametrize("name", ["alpha_neg", "alpha_neg2", "alpha_pos", "alpha_pos2"])
+def test_one_sided_alpha_raises(name):
+    """
+    Given only one weight of an alpha pair
+    When debiased_info_nce
+    Then ValueError names the pair — the one-sided weight used to be ignored silently (T-8).
+    """
+    # Arrange
+    gen = torch.Generator().manual_seed(0)
+    z_i = torch.randn(BATCH, DIM, generator=gen)
+    z_j = torch.randn(BATCH, DIM, generator=gen)
+    pair = name.rstrip("2")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=f"{pair} and {pair}2 must be given together"):
+        debiased_info_nce(z_i, z_j, tau=TAU, **{name: torch.ones(BATCH)})
+
+
+@pytest.mark.parametrize("pairs", ["both", "absent"])
+def test_complete_or_absent_pairs_accepted(pairs):
+    # Arrange
+    gen = torch.Generator().manual_seed(0)
+    z_i = torch.randn(BATCH, DIM, generator=gen)
+    z_j = torch.randn(BATCH, DIM, generator=gen)
+    alphas = random_alphas(BATCH, gen) if pairs == "both" else {}
+
+    # Act
+    loss = debiased_info_nce(z_i, z_j, tau=TAU, **alphas)
+
+    # Assert
+    assert math.isfinite(loss.item())
+    assert loss.item() == pytest.approx(naive_reference(z_i, z_j, TAU, **alphas).item(), abs=ATOL)

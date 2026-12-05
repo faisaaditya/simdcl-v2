@@ -170,7 +170,11 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
 
     df = load_interactions(data_path)
     train_df, val_df, test_df = leave_last_2_split(df)
-    train_loader = make_loader(SeqDataset(train_df, cfg.seq_len), cfg.batch_size, device)
+    train_ds = SeqDataset(train_df, cfg.seq_len)
+    if len(train_ds) < cfg.batch_size:  # T-6: checked before make_loader (0 samples fails inside it)
+        raise ValueError(f"empty training loader: {len(train_ds)} samples < "
+                         f"batch_size {cfg.batch_size} (drop_last=True)")
+    train_loader = make_loader(train_ds, cfg.batch_size, device)
     n_items = int(df["item_idx"].max() + 1)
 
     model = SimDCLDualView(n_items=n_items, cfg=cfg).to(device)
@@ -203,7 +207,7 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
 
         val = evaluate_fullsort(model, val_df, val_history, cfg, device)
         elapsed = time.time() - t0
-        n_batches = max(1, len(train_loader))
+        n_batches = len(train_loader)
         row = {
             "epoch": epoch,
             "train_loss": totals["loss"] / n_batches,

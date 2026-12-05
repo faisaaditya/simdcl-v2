@@ -1,8 +1,12 @@
-"""CL weight schedule cl_lambda (B5) and early stopping (notebook cell 13)."""
+"""CL weight schedule cl_lambda (B5), early stopping (notebook cell 13), Trainer CL branch
+selection (phase B PLAN D4)."""
 
 import pytest
+import torch
 
-from simdcl.train import EarlyStopping, cl_lambda
+import simdcl.train
+from simdcl.models import SimDCLDualView
+from simdcl.train import EarlyStopping, Trainer, cl_lambda
 
 TOTAL = 30
 WARMUP = 2
@@ -134,3 +138,105 @@ def test_early_stopping_resets_on_improvement():
 
     # Assert
     assert flags == [False, False, False, False]
+
+
+CPU = torch.device("cpu")
+N_ITEMS = 41
+STEP_SEQ = [[0, 0, 1, 2, 3], [0, 4, 5, 6, 7], [1, 2, 3, 4, 5], [0, 0, 0, 8, 9],
+            [0, 0, 10, 11, 12], [0, 13, 14, 15, 16], [17, 18, 19, 20, 21], [0, 0, 0, 22, 23]]
+STEP_TGT = [4, 8, 6, 10, 13, 17, 22, 24]
+FIRST_EPOCH = 1
+PRESETS = {
+    "trm_only": {"variant": "trm_only", "cl_weight": 0, "lambda_gnn": 0},
+    "gnn_only": {"variant": "gnn_only", "cl_weight": 0, "lambda_trm": 0},
+    "simdcl_single": {"variant": "simdcl_single", "lambda_trm": 1.0, "lambda_gnn": 0},
+    "dualview_no_cl": {"cl_weight": 0},
+    "cl_gnn_only": {"lambda_trm": 0, "lambda_gnn": 1.0},
+}
+
+
+@pytest.fixture
+def call_counts(monkeypatch):
+    """Counts calls of the augment and goaa functions the Trainer uses (behavior unchanged)."""
+    counts = {"augment": 0, "goaa": 0}
+    for name in counts:
+        original = getattr(simdcl.train, name)
+
+        def counting(*args, _name=name, _original=original, **kwargs):
+            counts[_name] += 1
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(simdcl.train, name, counting)
+    return counts
+
+
+def _train_step(cfg, epoch=FIRST_EPOCH):
+    torch.manual_seed(0)
+    model = SimDCLDualView(n_items=N_ITEMS, cfg=cfg)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr)
+    scaler = torch.amp.GradScaler("cpu", enabled=False)
+    trainer = Trainer(model, optimizer, scaler, cfg, CPU)
+    return trainer.train_step(torch.tensor(STEP_SEQ), torch.tensor(STEP_TGT), epoch)
+
+
+@pytest.mark.parametrize("preset", ["trm_only", "gnn_only", "dualview_no_cl"])
+def test_no_cl_configs_skip_augment_and_goaa(tiny_cfg, call_counts, preset):
+    """
+    Given a config whose static CL weights are all zero (trm_only, gnn_only, dualview_full with
+    cl_weight=0)
+    When one train_step runs
+    Then neither augment nor GOAA is called and both CL terms are 0 — the work would be
+    multiplied by 0 anyway, and single-branch variants have no second branch to encode (D4).
+    """
+    # Act
+    out = _train_step(tiny_cfg.with_overrides(**PRESETS[preset]))
+
+    # Assert
+    assert call_counts == {"augment": 0, "goaa": 0}
+    assert out["cl_trm"] == 0.0
+    assert out["cl_gnn"] == 0.0
+
+
+ONE_CALL = 1
+
+
+def test_cl_gnn_only_skips_goaa(tiny_cfg, call_counts):
+    """
+    Given dualview_full with lambda_trm=0, lambda_gnn=1 (cl_gnn_only ablation)
+    When one train_step runs
+    Then augment is called once, GOAA never (it only serves the TRM view) and cl_gnn > 0 (D4).
+    """
+    # Act
+    out = _train_step(tiny_cfg.with_overrides(**PRESETS["cl_gnn_only"]))
+
+    # Assert
+    assert call_counts == {"augment": ONE_CALL, "goaa": 0}
+    assert out["cl_gnn"] > 0.0
+
+
+def test_skip_uses_static_weight_not_epoch_lambda(tiny_cfg, call_counts):
+    """
+    Given dualview_full defaults with 30 epochs (warm-up 2)
+    When train_step runs at epoch 30, where the decaying λ_CL is 0 (B5)
+    Then GOAA is still called — the skip decision uses the static weights only, so the RNG
+    stream does not change at the last epoch (D4).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(epochs=TOTAL)
+
+    # Act
+    out = _train_step(cfg, epoch=TOTAL)
+
+    # Assert
+    assert out["lambda_cl"] == 0.0  # setup check: epoch 30 really has λ_CL = 0
+    assert call_counts["goaa"] == ONE_CALL
+
+
+def test_simdcl_single_trains_trm_cl_only(tiny_cfg, call_counts):
+    # Act
+    out = _train_step(tiny_cfg.with_overrides(**PRESETS["simdcl_single"]))
+
+    # Assert
+    assert call_counts["goaa"] == ONE_CALL
+    assert out["cl_trm"] > 0.0
+    assert out["cl_gnn"] == 0.0

@@ -4,6 +4,8 @@ Port of the notebook with deviations; the full list with numbers is in CHANGELOG
 module: B5 (cl_lambda decays after warm-up), S1 (augmented TRM repr is masked), pos_quantile
 passed to object_filtering (B3), AMP autocast off on CPU (D7), test split evaluated once (S7),
 no config column in metrics.csv, empty-loader guard, one print line per epoch instead of tqdm.
+Phase B: CL branches with zero static weight are skipped (D4); metrics.csv records
+scaler_skipped_steps and grad_norm_mean, test.json records n_params (D10).
 Not carried over (D8): package installs, Drive autosave, GPU memory fraction, periodic cache
 clearing. TF32 / cudnn.benchmark come from the config.
 """
@@ -102,40 +104,54 @@ class Trainer:
         self.device = device
         self.use_amp = cfg.amp and device.type == "cuda"  # PLAN D7
         self.accum_step = 0
+        # Phase B D4: a CL branch runs only if its static weight is > 0 (never the per-epoch λ).
+        self.cl_trm_on = model.use_trm and cfg.cl_weight * cfg.lambda_trm > 0
+        self.cl_gnn_on = model.use_gnn and cfg.cl_weight * cfg.lambda_gnn > 0
 
     def _filter(self, orig, aug):
         c = self.cfg
         return object_filtering(orig, aug, phi=c.phi, adaptive=c.adaptive_phi,
                                 quantile=c.phi_quantile, pos_quantile=c.pos_quantile)
 
+    def _cl_loss(self, orig, aug):
+        alpha_pos, alpha_neg, _ = self._filter(orig, aug)
+        alpha_pos2, alpha_neg2, _ = self._filter(aug, orig)
+        return debiased_info_nce(orig, aug, tau=self.cfg.tau,
+                                 alpha_pos=alpha_pos, alpha_neg=alpha_neg,
+                                 alpha_pos2=alpha_pos2, alpha_neg2=alpha_neg2)
+
     def compute_cl_terms(self, seq, trm_repr, gnn_repr):
+        """CL terms of the active branches (D4); an inactive branch gives 0 without any work.
+
+        For dualview_full defaults the call order (and RNG use) is the phase A one: augment,
+        GOAA, TRM view, GNN view, noise TRM, noise GNN.
+        """
         cfg, model = self.cfg, self.model
+        zero = torch.zeros((), device=seq.device)
+        if not (self.cl_trm_on or self.cl_gnn_on):
+            return zero, zero
         seq_aug = augment(seq, cfg)
-        if cfg.use_gradient_opt and cfg.adv_steps > 0:
-            optimized_emb = goaa(model, seq, seq_aug, steps=cfg.adv_steps, lr=cfg.adv_lr, eps=cfg.adv_eps)
-            trm_repr_aug = model.encode_trm_from_emb(optimized_emb, seq_aug)  # mask + last real item (S1)
+        trm_repr_aug = gnn_repr_aug = None
+        if self.cl_trm_on:
+            if cfg.use_gradient_opt and cfg.adv_steps > 0:
+                optimized_emb = goaa(model, seq, seq_aug, steps=cfg.adv_steps, lr=cfg.adv_lr, eps=cfg.adv_eps)
+                trm_repr_aug = model.encode_trm_from_emb(optimized_emb, seq_aug)  # mask + last real item (S1)
+            else:
+                trm_repr_aug = model.forward_trm(seq_aug)
+        if self.cl_gnn_on:
             gnn_repr_aug = model.forward_gnn(seq_aug)
-        else:
-            _, trm_repr_aug, gnn_repr_aug = model(seq_aug)
 
         if "gn" in cfg.da_methods:  # optional gaussian noise
-            trm_repr_aug = trm_repr_aug + cfg.noise_ratio * torch.randn_like(trm_repr_aug) * cfg.noise_base
-            gnn_repr_aug = gnn_repr_aug + cfg.noise_ratio * torch.randn_like(gnn_repr_aug) * cfg.noise_base
+            if trm_repr_aug is not None:
+                trm_repr_aug = trm_repr_aug + cfg.noise_ratio * torch.randn_like(trm_repr_aug) * cfg.noise_base
+            if gnn_repr_aug is not None:
+                gnn_repr_aug = gnn_repr_aug + cfg.noise_ratio * torch.randn_like(gnn_repr_aug) * cfg.noise_base
 
-        alpha_pos, alpha_neg, _ = self._filter(trm_repr, trm_repr_aug)
-        alpha_pos2, alpha_neg2, _ = self._filter(trm_repr_aug, trm_repr)
-        cl_trm = debiased_info_nce(trm_repr, trm_repr_aug, tau=cfg.tau,
-                                   alpha_pos=alpha_pos, alpha_neg=alpha_neg,
-                                   alpha_pos2=alpha_pos2, alpha_neg2=alpha_neg2)
-
-        alpha_pos_g, alpha_neg_g, _ = self._filter(gnn_repr, gnn_repr_aug)
-        alpha_pos2_g, alpha_neg2_g, _ = self._filter(gnn_repr_aug, gnn_repr)
-        cl_gnn = debiased_info_nce(gnn_repr, gnn_repr_aug, tau=cfg.tau,
-                                   alpha_pos=alpha_pos_g, alpha_neg=alpha_neg_g,
-                                   alpha_pos2=alpha_pos2_g, alpha_neg2=alpha_neg2_g)
+        cl_trm = self._cl_loss(trm_repr, trm_repr_aug) if self.cl_trm_on else zero
+        cl_gnn = self._cl_loss(gnn_repr, gnn_repr_aug) if self.cl_gnn_on else zero
         return cl_trm, cl_gnn
 
-    def train_step(self, seq, tgt, epoch: int) -> dict[str, float]:
+    def train_step(self, seq, tgt, epoch: int) -> dict[str, float | bool | None]:
         cfg = self.cfg
         self.accum_step += 1
         with torch.autocast(device_type=self.device.type, enabled=self.use_amp):
@@ -149,16 +165,21 @@ class Trainer:
             scaled_loss = loss / cfg.grad_accum_steps
 
         self.scaler.scale(scaled_loss).backward()
+        grad_norm, skipped = None, False
         if self.accum_step % cfg.grad_accum_steps == 0:
             self.scaler.unscale_(self.optimizer)
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=cfg.max_grad_norm)
+            grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(),
+                                                       max_norm=cfg.max_grad_norm).item()
+            scale_before = self.scaler.get_scale()
             self.scaler.step(self.optimizer)
             self.scaler.update()
+            skipped = self.scaler.get_scale() < scale_before  # inf/NaN grads: step skipped, scale backed off
             self.optimizer.zero_grad(set_to_none=True)
             self.accum_step = 0
 
         return {"loss": loss.item(), "rec": rec_loss.item(), "cl_trm": cl_loss_trm.item(),
-                "cl_gnn": cl_loss_gnn.item(), "lambda_cl": lambda_cl}
+                "cl_gnn": cl_loss_gnn.item(), "lambda_cl": lambda_cl,
+                "grad_norm": grad_norm, "skipped": skipped}
 
 
 def _lr_lambda(cfg: Config):
@@ -207,6 +228,7 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
         model.train()
         totals = {"loss": 0.0, "rec": 0.0, "cl_trm": 0.0, "cl_gnn": 0.0}
         lam = 0.0
+        skipped_steps, grad_norms = 0, []
         for _, seq, tgt in train_loader:
             seq = seq.to(device, non_blocking=True)
             tgt = tgt.to(device, non_blocking=True)
@@ -214,6 +236,9 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
             for k in totals:
                 totals[k] += out[k]
             lam = out["lambda_cl"]
+            skipped_steps += out["skipped"]
+            if out["grad_norm"] is not None and math.isfinite(out["grad_norm"]):
+                grad_norms.append(out["grad_norm"])
         scheduler.step()
 
         val = evaluate_fullsort(model, val_df, val_history, cfg, device)
@@ -231,6 +256,8 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
             "lr": optimizer.param_groups[0]["lr"],
             "epoch_time": elapsed,
             "max_mem_alloc": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else 0,
+            "scaler_skipped_steps": skipped_steps,
+            "grad_norm_mean": float(np.mean(grad_norms)) if grad_norms else float("nan"),
         }
         history.append(row)
         pd.DataFrame(history).to_csv(out_dir / "metrics.csv", index=False)
@@ -249,8 +276,10 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
     model.load_state_dict(torch.load(best_path, map_location=device, weights_only=True))
     full_history = pd.concat([train_df, val_df, test_df]).reset_index(drop=True)
     test = evaluate_fullsort(model, test_df, full_history, cfg, device)
+    n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)  # phase B D10
     (out_dir / "test.json").write_text(json.dumps(
         {"hr": {str(k): v for k, v in test.hr.items()},
-         "ndcg": {str(k): v for k, v in test.ndcg.items()}}, indent=2) + "\n")
+         "ndcg": {str(k): v for k, v in test.ndcg.items()},
+         "n_params": n_params}, indent=2) + "\n")
     test.per_user.to_csv(out_dir / "per_user_test.csv", index=False)
     return test

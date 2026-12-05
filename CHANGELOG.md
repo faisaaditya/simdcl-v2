@@ -10,6 +10,21 @@ entry states the decision it relies on.
 
 ### Changed
 
+- **CL branches with zero static weight are skipped** (phase B PLAN D4). A branch's CL term
+  is computed only if `cl_weight · lambda_<branch> > 0` and the model has that branch;
+  `augment` runs only if at least one branch is active, GOAA only if the TRM branch is
+  active. Inactive terms are logged as 0. The decision uses the static config weights, never
+  the per-epoch λ_CL (which is 0 at the last epoch since B5), so the RNG stream does not
+  change during a run. The objective is unchanged (the skipped terms were multiplied by 0),
+  and the default `dualview_full` keeps the phase A call order and RNG use (golden test
+  unchanged). All four variants now train end to end (`trm_only`, `gnn_only`: no augment, no
+  GOAA; `simdcl_single`: TRM CL with GOAA only).
+  - **RNG note:** configs that zero a weight — `no_cl` (`cl_weight = 0`), `cl_trm_only`,
+    `cl_gnn_only` — no longer draw the random numbers of the skipped work (augmentation,
+    GOAA, dropout in the skipped view, Gaussian noise of the skipped branch). Same objective,
+    but a different random stream than the notebook's runs of the same ablation, so results
+    are not bit-comparable with them.
+
 - `cl_lambda` raises `ValueError` for an unknown `schedule` (during and after warm-up)
   instead of silently using `decay` — the same bug class as the B6 silent fallback. Through
   `Config` this could not happen (`cl_schedule` is validated); it protects direct callers.
@@ -94,6 +109,13 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 | `exclude_seen` | true | **not a thesis hyperparameter** — S4; true = thesis/notebook evaluation |
 
 ### Added
+
+- **Per-epoch AMP/gradient metrics and parameter count** (`SPEC-PHASE-B.md` §2, PLAN D10).
+  `metrics.csv` gets `scaler_skipped_steps` (optimizer steps skipped by `GradScaler` because
+  of inf/NaN gradients, detected as a lower scale after `update()`; always 0 on CPU, where the
+  scaler is disabled) and `grad_norm_mean` (mean of the finite pre-clipping gradient norms
+  returned by `clip_grad_norm_`; NaN if none). `test.json` gets `n_params` (trainable
+  parameters). Existing columns and keys are unchanged.
 
 - **Model variants** (`SPEC-PHASE-B.md` §2, phase B PLAN D1). `SimDCLDualView` creates only
   the branches `cfg.variant` uses: `dualview_full` = TRM + GNN + `combine` (unchanged: same

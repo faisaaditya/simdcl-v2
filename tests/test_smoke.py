@@ -1,5 +1,6 @@
 """End-to-end run_training on CPU with the synthetic .inter fixture (char.)."""
 
+import json
 import math
 
 import pandas as pd
@@ -7,6 +8,8 @@ import pytest
 import torch
 
 import simdcl.train
+from simdcl.data import load_interactions
+from simdcl.models import SimDCLDualView
 from simdcl.train import cl_lambda, run_training
 
 CPU = torch.device("cpu")
@@ -129,3 +132,56 @@ def test_run_training_uses_cl_schedule(inter_file, tiny_cfg, tmp_path):
 
     # Assert
     assert pd.read_csv(out_dir / "metrics.csv")["lambda_cl"].tolist() == pytest.approx(expected)
+
+
+NO_SKIPPED_STEPS = 0
+
+
+def test_metrics_has_amp_columns_on_cpu(inter_file, tiny_cfg, tmp_path):
+    """
+    Given a 1-epoch CPU run (GradScaler disabled)
+    When run_training
+    Then metrics.csv has scaler_skipped_steps == 0 and a finite grad_norm_mean — the columns
+    exist on every device, so GPU runs can report AMP-skipped steps (SPEC-PHASE-B §2).
+    """
+    # Arrange
+    out_dir = tmp_path / "run"
+
+    # Act
+    run_training(tiny_cfg.with_overrides(epochs=1), inter_file, out_dir, CPU)
+
+    # Assert
+    metrics = pd.read_csv(out_dir / "metrics.csv")
+    assert (metrics["scaler_skipped_steps"] == NO_SKIPPED_STEPS).all()
+    assert all(math.isfinite(v) for v in metrics["grad_norm_mean"])
+
+
+D2_PRESETS = {
+    "dualview_full": {},
+    "trm_only": {"variant": "trm_only", "cl_weight": 0, "lambda_gnn": 0},
+    "gnn_only": {"variant": "gnn_only", "cl_weight": 0, "lambda_trm": 0},
+    "simdcl_single": {"variant": "simdcl_single", "lambda_trm": 1.0, "lambda_gnn": 0},
+}
+
+
+@pytest.mark.parametrize("preset", list(D2_PRESETS))
+def test_run_training_each_preset(inter_file, tiny_cfg, tmp_path, preset):
+    """
+    Given each Tier 1 preset (PLAN D2) for 1 epoch on CPU
+    When run_training
+    Then the train loss is finite and test.json n_params equals the model's trainable
+    parameter count — the variants report honest sizes (D10).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(epochs=1, **D2_PRESETS[preset])
+    out_dir = tmp_path / "run"
+    n_items = int(load_interactions(inter_file)["item_idx"].max() + 1)
+    model = SimDCLDualView(n_items=n_items, cfg=cfg)
+    expected_n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+    # Act
+    run_training(cfg, inter_file, out_dir, CPU)
+
+    # Assert
+    assert all(math.isfinite(v) for v in pd.read_csv(out_dir / "metrics.csv")["train_loss"])
+    assert json.loads((out_dir / "test.json").read_text())["n_params"] == expected_n_params

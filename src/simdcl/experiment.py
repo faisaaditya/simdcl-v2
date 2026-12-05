@@ -136,9 +136,9 @@ def run_one(spec: RunSpec, exp: dict, device: torch.device, results_root: Path =
     eval-only needs a finished source run (same dataset/variant/seed, no tag) and uses its
     config.json + spec.overrides (D13); refuse an existing run dir whose config.json differs
     (G8; the whole Config is compared on purpose, speed-only fields such as loader_workers
-    included: use a new --tag when a setting changes); skip if test.json exists; rename an interrupted dir to seed<k>.incomplete-<timestamp>
-    (D11); write env.json, git.json, train.log (stdout and stderr tee, plus the traceback of a
-    crash) and one results_root/runs.csv row."""
+    included: use a new --tag when a setting changes); skip if test.json exists; rename an
+    interrupted dir to seed<k>.incomplete-<timestamp> (D11); write env.json, git.json, train.log
+    (stdout and stderr tee, plus the traceback of a crash) and one results_root/runs.csv row."""
     git = git_info(repo)
     if git["dirty"] and not allow_dirty:
         raise RuntimeError(f"working tree of {repo} is dirty; commit first or pass --allow-dirty")

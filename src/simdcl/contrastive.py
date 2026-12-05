@@ -92,7 +92,11 @@ def debiased_info_nce(z_i: Tensor, z_j: Tensor, tau: float,
     alpha_neg (z_i anchors) / alpha_neg2 (z_j anchors) only filter cross-view negatives; the
     positive pair and intra-view negatives always stay in the denominator, so l_i >= 0.
     alpha_pos / alpha_pos2 drop anchors from the mean; no active anchor gives 0.
+    Each pair must be given together or not at all (T-8), else ValueError.
     """
+    for a, b, name in ((alpha_neg, alpha_neg2, "alpha_neg"), (alpha_pos, alpha_pos2, "alpha_pos")):
+        if (a is None) != (b is None):
+            raise ValueError(f"{name} and {name}2 must be given together")
     B = z_i.size(0)
     z = F.normalize(torch.cat([z_i, z_j], dim=0), dim=1)  # [2B, D]
     logits = (z @ z.t()) / tau

@@ -121,3 +121,40 @@ def test_exclude_seen_true_keeps_unseen_target(tiny_cfg):
 
     # Assert
     assert res.per_user["rank"].tolist() == [TOP_RANK]
+
+
+SINGLE_ITEM_HISTORY = [5]
+EVALUATED_USERS = 1
+
+
+def test_short_history_user_not_counted(tiny_cfg):
+    """
+    Given one user with a single history item and one whose unseen target ranks first
+    When evaluate_fullsort
+    Then HR@k = 1.0 for every k and per_user has one row — users with fewer than 2 items have
+    no input sequence and are left out of the HR/NDCG denominator, not counted as misses (T-5).
+    """
+    # Arrange
+    split, history = _frames({0: SINGLE_ITEM_HISTORY, 1: [1, 3, 4, TARGET]})
+
+    # Act
+    res = evaluate_fullsort(FixedScoreModel(), split, history, tiny_cfg, CPU)
+
+    # Assert
+    assert all(res.hr[k] == 1.0 for k in tiny_cfg.topks)
+    assert len(res.per_user) == EVALUATED_USERS
+
+
+def test_empty_split_returns_zero(tiny_cfg):
+    # Arrange
+    expected_columns = ["user_idx", "rank"] + [f"ndcg@{k}" for k in tiny_cfg.topks]
+    split = pd.DataFrame(columns=["user_idx", "item_idx"])
+    _, history = _frames({0: HISTORY})
+
+    # Act
+    res = evaluate_fullsort(FixedScoreModel(), split, history, tiny_cfg, CPU)
+
+    # Assert
+    assert all(res.hr[k] == 0.0 and res.ndcg[k] == 0.0 for k in tiny_cfg.topks)
+    assert res.per_user.empty
+    assert list(res.per_user.columns) == expected_columns

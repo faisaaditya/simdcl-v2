@@ -114,3 +114,45 @@ def test_reorder_preserves_multiset(tiny_cfg):
     # Assert
     for row_in, row_out in zip(seq, out):
         assert sorted(row_out[row_out != 0].tolist()) == sorted(row_in[row_in != 0].tolist())
+
+
+MIN_ITEMS_ORDER_CHANGE = 4  # crop drops items / reorder permutes a window of >= 2 among >= 4
+
+
+def test_crop_changes_sequence(tiny_cfg):
+    """
+    Given a fixed random/torch seed and rows with >= 4 items
+    When augment runs with crop only
+    Then the output differs from the input — crop silently returning the input would make the
+    CL view identical to the original (T-2).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(da_methods=("crop",))
+    seq = _left_padded_batch(min_items=MIN_ITEMS_ORDER_CHANGE, max_items=SEQ_LEN)
+    torch.manual_seed(SEED)
+    random.seed(SEED)
+
+    # Act
+    out = augment(seq, cfg)
+
+    # Assert
+    assert not torch.equal(out, seq)
+
+
+def test_reorder_changes_sequence(tiny_cfg):
+    """
+    Given a fixed random/torch seed and rows with >= 4 items
+    When augment runs with reorder only
+    Then the output differs from the input (T-2).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(da_methods=("reorder",))
+    seq = _left_padded_batch(min_items=MIN_ITEMS_ORDER_CHANGE, max_items=SEQ_LEN)
+    torch.manual_seed(SEED)
+    random.seed(SEED)
+
+    # Act
+    out = augment(seq, cfg)
+
+    # Assert
+    assert not torch.equal(out, seq)

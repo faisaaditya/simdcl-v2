@@ -1,12 +1,19 @@
 """Experiment configuration (replaces the notebook's globals, cells 3 and 16).
 
 Defaults = Tabel 4.2 of the thesis = notebook cells 3/16 (PLAN D6).
+Phase B: `variant` and `cl_schedule` (defaults = phase A), validated in `__post_init__`.
 """
 
 import json
 import typing
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
+
+VARIANTS = ("dualview_full", "trm_only", "gnn_only", "simdcl_single")
+CL_SCHEDULES = ("decay", "legacy_rise")
+VARIANTS_WITHOUT_GNN = ("trm_only", "simdcl_single")
+VARIANTS_WITHOUT_TRM = ("gnn_only",)
+VARIANTS_WITHOUT_CL = ("trm_only", "gnn_only")
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,12 @@ class Config:
     topks: tuple[int, ...] = (5, 10, 20)
     eval_batch_users: int = 256
     exclude_seen: bool = True  # S4: block hist[:-1] in full-sort eval (thesis behavior)
+    variant: str = "dualview_full"  # phase B: model variant (PLAN D1/D3)
+    cl_schedule: str = "decay"  # phase B: "decay" (B5 fix, default) or "legacy_rise" (notebook)
+    loader_workers: int = 0  # phase B T11: > 0 builds the seq graph in DataLoader workers
+
+    def __post_init__(self):
+        _validate(self)
 
     def to_json(self, path: Path) -> None:
         Path(path).write_text(json.dumps(asdict(self), indent=2, sort_keys=True) + "\n")
@@ -61,19 +74,41 @@ class Config:
     def from_json(cls, path: Path) -> "Config":
         raw = json.loads(Path(path).read_text())
         _reject_unknown(raw)
-        hints = typing.get_type_hints(cls)
-        kwargs = {
-            k: tuple(v) if typing.get_origin(hints[k]) is tuple else v
-            for k, v in raw.items()
-        }
-        return cls(**kwargs)
+        return cls(**_coerce(raw))
 
     def with_overrides(self, **kw) -> "Config":
         _reject_unknown(kw)
-        return replace(self, **kw)
+        return replace(self, **_coerce(kw))
 
 
 def _reject_unknown(keys) -> None:
     unknown = sorted(set(keys) - {f.name for f in fields(Config)})
     if unknown:
         raise ValueError(f"Unknown Config field(s): {unknown}")
+
+
+def _coerce(raw: dict) -> dict:
+    """JSON lists -> tuples for tuple-typed fields (from_json and with_overrides)."""
+    hints = typing.get_type_hints(Config)
+    return {k: tuple(v) if typing.get_origin(hints[k]) is tuple else v for k, v in raw.items()}
+
+
+def _validate(cfg: "Config") -> None:
+    if cfg.variant not in VARIANTS:
+        raise ValueError(f"Unknown variant {cfg.variant!r}; allowed: {VARIANTS}")
+    if cfg.cl_schedule not in CL_SCHEDULES:
+        raise ValueError(f"Unknown cl_schedule {cfg.cl_schedule!r}; allowed: {CL_SCHEDULES}")
+    if cfg.loader_workers < 0:
+        raise ValueError(f"loader_workers must be >= 0 (got {cfg.loader_workers})")
+    if cfg.variant in VARIANTS_WITHOUT_GNN and cfg.lambda_gnn != 0:
+        raise ValueError(f"variant {cfg.variant} has no GNN branch: lambda_gnn must be 0 "
+                         f"(got {cfg.lambda_gnn})")
+    if cfg.variant in VARIANTS_WITHOUT_TRM and cfg.lambda_trm != 0:
+        raise ValueError(f"variant {cfg.variant} has no TRM branch: lambda_trm must be 0 "
+                         f"(got {cfg.lambda_trm})")
+    if cfg.variant in VARIANTS_WITHOUT_CL and cfg.cl_weight != 0:
+        raise ValueError(f"variant {cfg.variant} has no contrastive term: cl_weight must be 0 "
+                         f"(got {cfg.cl_weight})")
+    if cfg.variant == "simdcl_single" and not (cfg.cl_weight > 0 and cfg.lambda_trm > 0):
+        raise ValueError(f"variant simdcl_single needs its TRM contrastive term: cl_weight and "
+                         f"lambda_trm must be > 0 (got {cfg.cl_weight}, {cfg.lambda_trm})")

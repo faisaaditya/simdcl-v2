@@ -125,3 +125,65 @@ def test_cl_aug_repr_uses_last_real_item(tiny_model, tiny_cfg):
 
     # Assert
     torch.testing.assert_close(cl_trm, expected, atol=CL_ATOL, rtol=0)
+
+
+NOISE_SEED = 7
+
+
+def _filtered_loss(cfg, z, z_aug):
+    kw = dict(phi=cfg.phi, adaptive=cfg.adaptive_phi, quantile=cfg.phi_quantile,
+              pos_quantile=cfg.pos_quantile)
+    a_pos, a_neg, _ = object_filtering(z, z_aug, **kw)
+    a_pos2, a_neg2, _ = object_filtering(z_aug, z, **kw)
+    return debiased_info_nce(z, z_aug, tau=cfg.tau, alpha_pos=a_pos, alpha_neg=a_neg,
+                             alpha_pos2=a_pos2, alpha_neg2=a_neg2)
+
+
+def test_cl_terms_without_goaa(tiny_model, tiny_cfg):
+    """
+    Given use_gradient_opt=False, no augmentation and the model in eval mode
+    When Trainer.compute_cl_terms
+    Then cl_trm equals the filtered debiased InfoNCE against model(seq)'s TRM output — the
+    non-GOAA branch encodes the view with the plain forward (T-3).
+    """
+    # Arrange
+    tiny_model.eval()
+    cfg = tiny_cfg.with_overrides(da_methods=(), use_gradient_opt=False)
+    seq = torch.tensor(SEQ)
+    trainer = Trainer(tiny_model, optimizer=None, scaler=None, cfg=cfg, device=CPU)
+    _, trm, gnn = tiny_model(seq)
+    expected = _filtered_loss(cfg, trm, tiny_model(seq)[1])
+
+    # Act
+    cl_trm, _ = trainer.compute_cl_terms(seq, trm, gnn)
+
+    # Assert
+    torch.testing.assert_close(cl_trm, expected, atol=CL_ATOL, rtol=0)
+
+
+def test_cl_terms_gaussian_noise_deterministic(tiny_model, tiny_cfg):
+    """
+    Given da_methods=("gn",), use_gradient_opt=False, the model in eval mode (dropout would
+    otherwise consume torch RNG before the noise draws) and a fixed torch seed
+    When Trainer.compute_cl_terms
+    Then both terms equal the losses recomputed after reseeding and adding
+    noise_ratio * randn_like(r) * noise_base to the TRM then the GNN representation (T-3).
+    """
+    # Arrange
+    tiny_model.eval()
+    cfg = tiny_cfg.with_overrides(da_methods=("gn",), use_gradient_opt=False)
+    seq = torch.tensor(SEQ)
+    trainer = Trainer(tiny_model, optimizer=None, scaler=None, cfg=cfg, device=CPU)
+    _, trm, gnn = tiny_model(seq)
+
+    # Act
+    torch.manual_seed(NOISE_SEED)
+    cl_trm, cl_gnn = trainer.compute_cl_terms(seq, trm, gnn)
+
+    # Assert
+    torch.manual_seed(NOISE_SEED)
+    _, trm_aug, gnn_aug = tiny_model(seq)
+    trm_aug = trm_aug + cfg.noise_ratio * torch.randn_like(trm_aug) * cfg.noise_base
+    gnn_aug = gnn_aug + cfg.noise_ratio * torch.randn_like(gnn_aug) * cfg.noise_base
+    torch.testing.assert_close(cl_trm, _filtered_loss(cfg, trm, trm_aug), atol=CL_ATOL, rtol=0)
+    torch.testing.assert_close(cl_gnn, _filtered_loss(cfg, gnn, gnn_aug), atol=CL_ATOL, rtol=0)

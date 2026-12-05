@@ -1,0 +1,187 @@
+"""Summary statistics over runner results (phase B PLAN T8, D8, D9, D12).
+
+Per-user NDCG@10 is averaged over seeds, then dualview_full (no tag) is compared with every other
+(variant, tag) of the same dataset by a paired Wilcoxon signed-rank test.
+"""
+
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy import stats as sps
+
+BASE_VARIANT = "dualview_full"
+WILCOXON_METRIC = "ndcg@10"
+WILCOXON_COLUMNS = ["family", "dataset", "comparison", "stat", "p", "p_holm", "n_users", "n_nonzero",
+                    "median_diff", "mean_diff", "rank_biserial", "frac_pos", "frac_neg", "frac_zero",
+                    "n_seeds_base", "n_seeds_other"]
+
+
+def paired_wilcoxon(base: pd.Series, other: pd.Series) -> dict:
+    """D8: paired test of base − other over users present in both (inner join on user_idx).
+
+    zero_method="pratt" (zeros ranked, then dropped), two-sided. No shared user → stat, p and
+    rank_biserial NaN (no data, code review C4). All diffs zero → stat 0, p 1, rank_biserial 0
+    without calling scipy.
+    """
+    base, other = base.align(other, join="inner")
+    diff = (base - other).to_numpy(dtype=float)
+    nonzero = diff[diff != 0]
+    if len(diff) == 0:
+        stat, p, r = float("nan"), float("nan"), float("nan")
+    elif len(nonzero) == 0:
+        stat, p, r = 0.0, 1.0, 0.0
+    else:
+        res = sps.wilcoxon(diff, zero_method="pratt", alternative="two-sided")
+        stat, p = float(res.statistic), float(res.pvalue)
+        r = _rank_biserial(nonzero)
+    n = len(diff)
+    return {"stat": stat, "p": p, "n_users": n, "n_nonzero": len(nonzero),
+            "median_diff": float(np.median(diff)) if n else float("nan"),
+            "mean_diff": float(diff.mean()) if n else float("nan"), "rank_biserial": r,
+            "frac_pos": float((diff > 0).mean()) if n else float("nan"),
+            "frac_neg": float((diff < 0).mean()) if n else float("nan"),
+            "frac_zero": float((diff == 0).mean()) if n else float("nan")}
+
+
+def _rank_biserial(nonzero: np.ndarray) -> float:
+    """r = (R+ − R−) / (R+ + R−), ranks of |diff| over the nonzero diffs only (D8). p uses pratt
+    ranks (zeros ranked, then dropped), so the two rankings differ by design."""
+    ranks = sps.rankdata(np.abs(nonzero))
+    r_pos, r_neg = ranks[nonzero > 0].sum(), ranks[nonzero < 0].sum()
+    return float((r_pos - r_neg) / (r_pos + r_neg))
+
+
+def holm(pvals) -> np.ndarray:
+    """Holm–Bonferroni step-down adjusted p-values (monotone, capped at 1), in input order. NaN
+    p-values (no shared users) stay NaN and are not counted in the family size m (C4)."""
+    p = np.asarray(pvals, dtype=float)
+    adjusted = np.full(len(p), np.nan)
+    finite = np.flatnonzero(np.isfinite(p))
+    m = len(finite)
+    order = finite[np.argsort(p[finite])]
+    adjusted[order] = np.minimum(1.0, np.maximum.accumulate((m - np.arange(m)) * p[order]))
+    return adjusted
+
+
+def _tier_lookup(exp: dict) -> dict:
+    """(variant, tag) -> (tier, mode) from configs/experiments.json; no tag = ""."""
+    return {(run["variant"], run.get("tag") or ""): (tier, run.get("mode", "train"))
+            for tier, spec in exp["tiers"].items() for run in spec["runs"]}
+
+
+def _run_name(variant: str, tag: str) -> str:
+    return f"{variant}__{tag}" if tag else variant
+
+
+def wilcoxon_table(per_user: pd.DataFrame, exp: dict) -> pd.DataFrame:
+    """D8: per dataset, dualview_full (no tag) vs every other (variant, tag) on per-user NDCG@10;
+    Holm per family (dataset, tier of the comparison run); runs in no tier get family
+    <dataset>/untiered; eval-only runs are excluded. Each pair is averaged over the seeds present
+    in BOTH runs only (an interrupted tier must not pair a 3-seed mean with a 1-seed one);
+    n_seeds_base / n_seeds_other report the seeds each run has (code review C2)."""
+    lookup = _tier_lookup(exp)
+    rows = []
+    for dataset, ds in per_user.groupby("dataset", sort=True):
+        runs = {key: g for key, g in ds.groupby(["variant", "tag"], sort=True)}
+        if (BASE_VARIANT, "") not in runs:
+            continue
+        base = runs[(BASE_VARIANT, "")]
+        for (variant, tag), other in runs.items():
+            if (variant, tag) == (BASE_VARIANT, ""):
+                continue
+            tier, mode = lookup.get((variant, tag), ("untiered", "train"))
+            if mode == "eval_only":  # same checkpoint, other evaluation protocol: not a paired test
+                continue
+            shared = set(base["seed"]) & set(other["seed"])
+            res = paired_wilcoxon(_seed_mean(base, shared), _seed_mean(other, shared))
+            rows.append({"family": f"{dataset}/{tier}", "dataset": dataset,
+                         "comparison": f"{BASE_VARIANT} vs {_run_name(variant, tag)}", **res,
+                         "n_seeds_base": base["seed"].nunique(), "n_seeds_other": other["seed"].nunique()})
+    table = pd.DataFrame(rows, columns=[c for c in WILCOXON_COLUMNS if c != "p_holm"])
+    table["p_holm"] = np.nan
+    for _, idx in table.groupby("family").groups.items():
+        table.loc[idx, "p_holm"] = holm(table.loc[idx, "p"])
+    return table[WILCOXON_COLUMNS]
+
+
+def _seed_mean(run: pd.DataFrame, seeds) -> pd.Series:
+    """Per-user NDCG@10 averaged over the given seeds (index user_idx)."""
+    return run[run["seed"].isin(seeds)].groupby("user_idx")[WILCOXON_METRIC].mean()
+
+
+RUN_DIR_PATTERN = re.compile(r"seed(\d+)")
+DEFAULT_EXCLUDED_TAGS = ("smoke",)  # D12
+KEYS = ["dataset", "variant", "tag"]
+
+
+def _excluded(tag: str, include_tags) -> bool:
+    """D12: tag "smoke" and every "smoke_*" tag (e.g. smoke_lw2, T11) are dropped unless the tag
+    itself or its family ("smoke") is in include_tags."""
+    return tag not in include_tags and any(
+        (tag == family or tag.startswith(family + "_")) and family not in include_tags
+        for family in DEFAULT_EXCLUDED_TAGS)
+
+
+def collect(results_root: Path, include_tags=()) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Finished runs under results_root/<dataset>/<variant>[__<tag>]/seed<k>/ ->
+    (runs: dataset, variant, tag, seed, hr@k, ndcg@k; per_user: dataset, variant, tag, seed,
+    user_idx, ndcg@10). No tag = "". Smoke tags are dropped unless included (_excluded, D12)."""
+    runs, per_user = [], []
+    for seed_dir in sorted(Path(results_root).glob("*/*/seed*")):
+        m = RUN_DIR_PATTERN.fullmatch(seed_dir.name)
+        if not m or not all((seed_dir / f).is_file() for f in ("test.json", "per_user_test.csv")):
+            continue
+        variant, _, tag = seed_dir.parent.name.partition("__")
+        if _excluded(tag, include_tags):
+            continue
+        key = {"dataset": seed_dir.parent.parent.name, "variant": variant, "tag": tag, "seed": int(m[1])}
+        test = json.loads((seed_dir / "test.json").read_text())
+        runs.append({**key, **{f"hr@{k}": v for k, v in test["hr"].items()},
+                     **{f"ndcg@{k}": v for k, v in test["ndcg"].items()}})
+        users = pd.read_csv(seed_dir / "per_user_test.csv", usecols=["user_idx", WILCOXON_METRIC])
+        per_user.append(users.assign(**key))
+    per_user_df = (pd.concat(per_user, ignore_index=True) if per_user
+                   else pd.DataFrame(columns=["user_idx", WILCOXON_METRIC]))
+    return (pd.DataFrame(runs, columns=None if runs else KEYS + ["seed"]),
+            per_user_df.reindex(columns=KEYS + ["seed", "user_idx", WILCOXON_METRIC]))
+
+
+def mean_std_table(runs: pd.DataFrame) -> pd.DataFrame:
+    """Per (dataset, variant, tag): <metric>_mean, <metric>_std (ddof=1) and n_seeds."""
+    if runs.empty:
+        return pd.DataFrame(columns=KEYS + ["n_seeds"])
+    metrics = [c for c in runs.columns if c not in KEYS + ["seed"]]
+    g = runs.groupby(KEYS)
+    table = g[metrics].agg(["mean", "std"])
+    table.columns = [f"{metric}_{stat}" for metric, stat in table.columns]
+    table["n_seeds"] = g.size()
+    return table.reset_index()
+
+
+THESIS_VS_V2_COLUMNS = ["origin", "table", "dataset", "model", "metric", "value", "std", "n_seeds",
+                        "source", "note"]
+
+
+def thesis_vs_v2(table: pd.DataFrame, thesis_csv: Path) -> pd.DataFrame:
+    """D9: long format, origin ∈ {thesis, v2}. Thesis rows as-is (thesis_* names, note kept); v2
+    rows from mean_std_table, model = variant or variant__tag. No join or mapping between them."""
+    thesis = pd.read_csv(thesis_csv, dtype={"table": str}).assign(origin="thesis")
+    metrics = [c[: -len("_mean")] for c in table.columns if c.endswith("_mean")]
+    v2 = [{"origin": "v2", "table": "", "dataset": row["dataset"],
+           "model": _run_name(row["variant"], row["tag"]), "metric": metric,
+           "value": row[f"{metric}_mean"], "std": row[f"{metric}_std"], "n_seeds": row["n_seeds"],
+           "source": "v2", "note": ""}
+          for _, row in table.iterrows() for metric in metrics]
+    return pd.concat([thesis, pd.DataFrame(v2, columns=THESIS_VS_V2_COLUMNS)],
+                     ignore_index=True)[THESIS_VS_V2_COLUMNS]
+
+
+def summary_tables(results_root: Path, exp: dict, thesis_csv: Path, include_tags=()) -> dict:
+    """{csv name: DataFrame} for metrics_mean_std.csv, wilcoxon.csv, thesis_vs_v2.csv."""
+    runs, per_user = collect(results_root, include_tags=include_tags)
+    table = mean_std_table(runs)
+    return {"metrics_mean_std.csv": table, "wilcoxon.csv": wilcoxon_table(per_user, exp),
+            "thesis_vs_v2.csv": thesis_vs_v2(table, thesis_csv)}

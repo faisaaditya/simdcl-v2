@@ -9,7 +9,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, default_collate
+
+from simdcl.graph import batch_graph
 
 DEBUG_MAX_USERS = 1000
 DEBUG_MAX_INTERACTIONS = 20000
@@ -85,6 +87,23 @@ class SeqDataset(Dataset):
                 torch.tensor(tgt, dtype=torch.long))
 
 
-def make_loader(ds: Dataset, batch_size: int, device: torch.device) -> DataLoader:
-    return DataLoader(ds, batch_size=batch_size, shuffle=True, num_workers=0,
+def collate_with_graph(samples) -> tuple:
+    """Default collate plus batch_graph(seq) -> (u, seq, tgt, (alias, A, nodes)), all on the CPU.
+    Used by DataLoader workers (loader_workers > 0, phase B T11); forked workers must not touch
+    CUDA, so the graph is moved to the device in the main process."""
+    u, seq, tgt = default_collate(samples)
+    return u, seq, tgt, batch_graph(seq)
+
+
+def make_loader(ds: Dataset, batch_size: int, device: torch.device, workers: int = 0) -> DataLoader:
+    """workers = 0: batches (u, seq, tgt), graph built later in the train step (phase A behavior).
+    workers > 0: worker processes also build the seq graph -> (u, seq, tgt, graph) (phase B T11).
+    persistent_workers stays False: every epoch must create a new iterator, which draws _base_seed
+    from the global torch RNG exactly like the single-process path; persistent workers skip that
+    draw from epoch 2 on and shift the augmentation/dropout RNG stream."""
+    if workers == 0:
+        return DataLoader(ds, batch_size=batch_size, shuffle=True, num_workers=0,
+                          pin_memory=(device.type == "cuda"), drop_last=True)
+    return DataLoader(ds, batch_size=batch_size, shuffle=True, num_workers=workers,
+                      persistent_workers=False, collate_fn=collate_with_graph,
                       pin_memory=(device.type == "cuda"), drop_last=True)

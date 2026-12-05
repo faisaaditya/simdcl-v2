@@ -6,6 +6,7 @@
   "allow_tf32": true,
   "amp": true,
   "batch_size": 256,
+  "cl_schedule": "decay",
   "cl_warmup_epochs": 2,
   "cl_weight": 0.1,
   "crop_min": 0.5,
@@ -47,6 +48,7 @@
     20
   ],
   "use_gradient_opt": true,
+  "variant": "dualview_full",
   "warmup_epochs": 2,
   "wd": 0.0001
 }

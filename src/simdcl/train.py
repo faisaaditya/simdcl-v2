@@ -4,6 +4,8 @@ Port of the notebook with deviations; the full list with numbers is in CHANGELOG
 module: B5 (cl_lambda decays after warm-up), S1 (augmented TRM repr is masked), pos_quantile
 passed to object_filtering (B3), AMP autocast off on CPU (D7), test split evaluated once (S7),
 no config column in metrics.csv, empty-loader guard, one print line per epoch instead of tqdm.
+Phase B: CL branches with zero static weight are skipped (D4); metrics.csv records
+scaler_skipped_steps and grad_norm_mean, test.json records n_params (D10).
 Not carried over (D8): package installs, Drive autosave, GPU memory fraction, periodic cache
 clearing. TF32 / cudnn.benchmark come from the config.
 """
@@ -20,7 +22,7 @@ import torch
 import torch.nn.functional as F
 
 from simdcl.augment import augment
-from simdcl.config import Config
+from simdcl.config import CL_SCHEDULES, Config
 from simdcl.contrastive import debiased_info_nce, goaa, object_filtering
 from simdcl.data import SeqDataset, leave_last_2_split, load_interactions, make_loader
 from simdcl.evaluate import EvalResult, evaluate_fullsort
@@ -53,10 +55,20 @@ def _cosine_schedule(t, T, base):
     return base * (1 + math.cos(math.pi * x)) / 2
 
 
-def cl_lambda(epoch: int, total: int, base: float, warmup: int) -> float:
-    """= paper_adaptive_lambda (cell 13): linear warm-up, then cosine decay (thesis §3.11, B5)."""
+def cl_lambda(epoch: int, total: int, base: float, warmup: int, schedule: str = "decay") -> float:
+    """= paper_adaptive_lambda (cell 13): linear warm-up, then cosine decay (thesis §3.11, B5).
+
+    schedule="legacy_rise" keeps the notebook's base·(1−cos(πx))/2 after warm-up (rises to base
+    at epoch == total), to measure the B5 effect; the warm-up is the same for both.
+    An unknown schedule raises ValueError (no silent fallback to "decay").
+    """
+    if schedule not in CL_SCHEDULES:
+        raise ValueError(f"Unknown cl schedule {schedule!r}; allowed: {CL_SCHEDULES}")
     if epoch <= warmup:
         return base * (epoch / max(1, warmup))
+    if schedule == "legacy_rise":
+        x = (epoch - warmup) / max(1, total - warmup)
+        return base * (1 - math.cos(math.pi * x)) / 2
     return _cosine_schedule(epoch - warmup, total - warmup, base)
 
 
@@ -92,62 +104,83 @@ class Trainer:
         self.device = device
         self.use_amp = cfg.amp and device.type == "cuda"  # PLAN D7
         self.accum_step = 0
+        # Phase B D4: a CL branch runs only if its static weight is > 0 (never the per-epoch λ).
+        self.cl_trm_on = model.use_trm and cfg.cl_weight * cfg.lambda_trm > 0
+        self.cl_gnn_on = model.use_gnn and cfg.cl_weight * cfg.lambda_gnn > 0
 
     def _filter(self, orig, aug):
         c = self.cfg
         return object_filtering(orig, aug, phi=c.phi, adaptive=c.adaptive_phi,
                                 quantile=c.phi_quantile, pos_quantile=c.pos_quantile)
 
+    def _cl_loss(self, orig, aug):
+        alpha_pos, alpha_neg, _ = self._filter(orig, aug)
+        alpha_pos2, alpha_neg2, _ = self._filter(aug, orig)
+        return debiased_info_nce(orig, aug, tau=self.cfg.tau,
+                                 alpha_pos=alpha_pos, alpha_neg=alpha_neg,
+                                 alpha_pos2=alpha_pos2, alpha_neg2=alpha_neg2)
+
     def compute_cl_terms(self, seq, trm_repr, gnn_repr):
+        """CL terms of the active branches (D4); an inactive branch gives 0 without any work.
+
+        For dualview_full defaults the call order (and RNG use) is the phase A one: augment,
+        GOAA, TRM view, GNN view, noise TRM, noise GNN.
+        """
         cfg, model = self.cfg, self.model
+        zero = torch.zeros((), device=seq.device)
+        if not (self.cl_trm_on or self.cl_gnn_on):
+            return zero, zero
         seq_aug = augment(seq, cfg)
-        if cfg.use_gradient_opt and cfg.adv_steps > 0:
-            optimized_emb = goaa(model, seq, seq_aug, steps=cfg.adv_steps, lr=cfg.adv_lr, eps=cfg.adv_eps)
-            trm_repr_aug = model.encode_trm_from_emb(optimized_emb, seq_aug)  # mask + last real item (S1)
+        trm_repr_aug = gnn_repr_aug = None
+        if self.cl_trm_on:
+            if cfg.use_gradient_opt and cfg.adv_steps > 0:
+                optimized_emb = goaa(model, seq, seq_aug, steps=cfg.adv_steps, lr=cfg.adv_lr, eps=cfg.adv_eps)
+                trm_repr_aug = model.encode_trm_from_emb(optimized_emb, seq_aug)  # mask + last real item (S1)
+            else:
+                trm_repr_aug = model.forward_trm(seq_aug)
+        if self.cl_gnn_on:
             gnn_repr_aug = model.forward_gnn(seq_aug)
-        else:
-            _, trm_repr_aug, gnn_repr_aug = model(seq_aug)
 
         if "gn" in cfg.da_methods:  # optional gaussian noise
-            trm_repr_aug = trm_repr_aug + cfg.noise_ratio * torch.randn_like(trm_repr_aug) * cfg.noise_base
-            gnn_repr_aug = gnn_repr_aug + cfg.noise_ratio * torch.randn_like(gnn_repr_aug) * cfg.noise_base
+            if trm_repr_aug is not None:
+                trm_repr_aug = trm_repr_aug + cfg.noise_ratio * torch.randn_like(trm_repr_aug) * cfg.noise_base
+            if gnn_repr_aug is not None:
+                gnn_repr_aug = gnn_repr_aug + cfg.noise_ratio * torch.randn_like(gnn_repr_aug) * cfg.noise_base
 
-        alpha_pos, alpha_neg, _ = self._filter(trm_repr, trm_repr_aug)
-        alpha_pos2, alpha_neg2, _ = self._filter(trm_repr_aug, trm_repr)
-        cl_trm = debiased_info_nce(trm_repr, trm_repr_aug, tau=cfg.tau,
-                                   alpha_pos=alpha_pos, alpha_neg=alpha_neg,
-                                   alpha_pos2=alpha_pos2, alpha_neg2=alpha_neg2)
-
-        alpha_pos_g, alpha_neg_g, _ = self._filter(gnn_repr, gnn_repr_aug)
-        alpha_pos2_g, alpha_neg2_g, _ = self._filter(gnn_repr_aug, gnn_repr)
-        cl_gnn = debiased_info_nce(gnn_repr, gnn_repr_aug, tau=cfg.tau,
-                                   alpha_pos=alpha_pos_g, alpha_neg=alpha_neg_g,
-                                   alpha_pos2=alpha_pos2_g, alpha_neg2=alpha_neg2_g)
+        cl_trm = self._cl_loss(trm_repr, trm_repr_aug) if self.cl_trm_on else zero
+        cl_gnn = self._cl_loss(gnn_repr, gnn_repr_aug) if self.cl_gnn_on else zero
         return cl_trm, cl_gnn
 
-    def train_step(self, seq, tgt, epoch: int) -> dict[str, float]:
+    def train_step(self, seq, tgt, epoch: int, graph=None) -> dict[str, float | bool | None]:
+        """graph: precomputed graph of seq from a DataLoader worker (loader_workers > 0), or None."""
         cfg = self.cfg
         self.accum_step += 1
         with torch.autocast(device_type=self.device.type, enabled=self.use_amp):
-            seq_repr, trm_repr, gnn_repr = self.model(seq)
+            seq_repr, trm_repr, gnn_repr = self.model(seq, graph)
             logits = self.model.rec_logits(seq_repr)
             rec_loss = F.cross_entropy(logits, tgt)
             cl_loss_trm, cl_loss_gnn = self.compute_cl_terms(seq, trm_repr, gnn_repr)
-            lambda_cl = cl_lambda(epoch, cfg.epochs, base=cfg.cl_weight, warmup=cfg.cl_warmup_epochs)
+            lambda_cl = cl_lambda(epoch, cfg.epochs, base=cfg.cl_weight, warmup=cfg.cl_warmup_epochs,
+                                  schedule=cfg.cl_schedule)
             loss = rec_loss + lambda_cl * (cfg.lambda_trm * cl_loss_trm + cfg.lambda_gnn * cl_loss_gnn)
             scaled_loss = loss / cfg.grad_accum_steps
 
         self.scaler.scale(scaled_loss).backward()
+        grad_norm, skipped = None, False
         if self.accum_step % cfg.grad_accum_steps == 0:
             self.scaler.unscale_(self.optimizer)
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=cfg.max_grad_norm)
+            grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(),
+                                                       max_norm=cfg.max_grad_norm).item()
+            scale_before = self.scaler.get_scale()
             self.scaler.step(self.optimizer)
             self.scaler.update()
+            skipped = self.scaler.get_scale() < scale_before  # inf/NaN grads: step skipped, scale backed off
             self.optimizer.zero_grad(set_to_none=True)
             self.accum_step = 0
 
         return {"loss": loss.item(), "rec": rec_loss.item(), "cl_trm": cl_loss_trm.item(),
-                "cl_gnn": cl_loss_gnn.item(), "lambda_cl": lambda_cl}
+                "cl_gnn": cl_loss_gnn.item(), "lambda_cl": lambda_cl,
+                "grad_norm": grad_norm, "skipped": skipped}
 
 
 def _lr_lambda(cfg: Config):
@@ -160,18 +193,29 @@ def _lr_lambda(cfg: Config):
     return fn
 
 
+def _prepare(cfg: Config, data_path: Path, device: torch.device):
+    """Load and split the data -> (train_df, val_df, test_df, n_items). Shared by run_training
+    and evaluate_checkpoint, so both see the same splits and n_items."""
+    df = load_interactions(data_path)
+    train_df, val_df, test_df = leave_last_2_split(df)
+    return train_df, val_df, test_df, int(df["item_idx"].max() + 1)
+
+
 def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.device) -> EvalResult:
     """= run_paper_training_q1 (cell 16). Writes config.json, metrics.csv, best.pt, test.json,
-    per_user_test.csv to out_dir. The test split is evaluated once (S7)."""
+    per_user_test.csv to out_dir. The test split is evaluated once (S7). test.json has
+    saved_epoch, the epoch of the checkpoint in best.pt (F9)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     set_seed(cfg.seed, cfg.deterministic, cfg.allow_tf32, cfg.cudnn_benchmark)
     cfg.to_json(out_dir / "config.json")
 
-    df = load_interactions(data_path)
-    train_df, val_df, test_df = leave_last_2_split(df)
-    train_loader = make_loader(SeqDataset(train_df, cfg.seq_len), cfg.batch_size, device)
-    n_items = int(df["item_idx"].max() + 1)
+    train_df, val_df, test_df, n_items = _prepare(cfg, data_path, device)
+    train_ds = SeqDataset(train_df, cfg.seq_len)
+    if len(train_ds) < cfg.batch_size:  # T-6: checked before make_loader (0 samples fails inside it)
+        raise ValueError(f"empty training loader: {len(train_ds)} samples < "
+                         f"batch_size {cfg.batch_size} (drop_last=True)")
+    train_loader = make_loader(train_ds, cfg.batch_size, device, workers=cfg.loader_workers)
 
     model = SimDCLDualView(n_items=n_items, cfg=cfg).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.wd)
@@ -183,6 +227,7 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
     val_history = pd.concat([train_df, val_df]).reset_index(drop=True)
     best_path = out_dir / "best.pt"
     best_hr = -1.0
+    saved_epoch = None  # epoch of the last torch.save to best.pt (F9)
     history = []
 
     for epoch in range(1, cfg.epochs + 1):
@@ -192,18 +237,22 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
         model.train()
         totals = {"loss": 0.0, "rec": 0.0, "cl_trm": 0.0, "cl_gnn": 0.0}
         lam = 0.0
-        for _, seq, tgt in train_loader:
+        skipped_steps, grad_norms = 0, []
+        for _, seq, tgt, *graph in train_loader:  # graph present only with loader_workers > 0
             seq = seq.to(device, non_blocking=True)
             tgt = tgt.to(device, non_blocking=True)
-            out = trainer.train_step(seq, tgt, epoch)
+            out = trainer.train_step(seq, tgt, epoch, graph[0] if graph else None)
             for k in totals:
                 totals[k] += out[k]
             lam = out["lambda_cl"]
+            skipped_steps += out["skipped"]
+            if out["grad_norm"] is not None and math.isfinite(out["grad_norm"]):
+                grad_norms.append(out["grad_norm"])
         scheduler.step()
 
         val = evaluate_fullsort(model, val_df, val_history, cfg, device)
         elapsed = time.time() - t0
-        n_batches = max(1, len(train_loader))
+        n_batches = len(train_loader)
         row = {
             "epoch": epoch,
             "train_loss": totals["loss"] / n_batches,
@@ -216,6 +265,8 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
             "lr": optimizer.param_groups[0]["lr"],
             "epoch_time": elapsed,
             "max_mem_alloc": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else 0,
+            "scaler_skipped_steps": skipped_steps,
+            "grad_norm_mean": float(np.mean(grad_norms)) if grad_norms else float("nan"),
         }
         history.append(row)
         pd.DataFrame(history).to_csv(out_dir / "metrics.csv", index=False)
@@ -230,12 +281,46 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
         if score > best_hr + 1e-8:
             best_hr = score
             torch.save(model.state_dict(), best_path)
+            saved_epoch = epoch
 
     model.load_state_dict(torch.load(best_path, map_location=device, weights_only=True))
     full_history = pd.concat([train_df, val_df, test_df]).reset_index(drop=True)
     test = evaluate_fullsort(model, test_df, full_history, cfg, device)
+    _write_test_outputs(out_dir, test, model, saved_epoch=saved_epoch)
+    return test
+
+
+def _write_test_outputs(out_dir: Path, test: EvalResult, model, **extra) -> None:
+    """per_user_test.csv, then test.json (hr, ndcg, n_params = trainable parameters (phase B
+    D10), extra keys). test.json is the runner's "finished" marker, so it is written last (code
+    review C3)."""
+    n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    test.per_user.to_csv(out_dir / "per_user_test.csv", index=False)
     (out_dir / "test.json").write_text(json.dumps(
         {"hr": {str(k): v for k, v in test.hr.items()},
-         "ndcg": {str(k): v for k, v in test.ndcg.items()}}, indent=2) + "\n")
-    test.per_user.to_csv(out_dir / "per_user_test.csv", index=False)
+         "ndcg": {str(k): v for k, v in test.ndcg.items()},
+         "n_params": n_params, **extra}, indent=2) + "\n")
+
+
+def evaluate_checkpoint(cfg: Config, data_path: Path, ckpt: Path, out_dir: Path,
+                        device: torch.device) -> EvalResult:
+    """D13: re-evaluate a saved best.pt on test with cfg (e.g. exclude_seen=False).
+
+    The checkpoint was selected on val with the training run's cfg, so this is not the same as
+    training with cfg. The caller passes the source run's config.json plus overrides, so the
+    model shape matches the checkpoint. Writes config.json, test.json (hr, ndcg, n_params; no
+    saved_epoch) and per_user_test.csv to out_dir.
+    """
+    ckpt, out_dir = Path(ckpt), Path(out_dir)
+    if not ckpt.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {ckpt}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    set_seed(cfg.seed, cfg.deterministic, cfg.allow_tf32, cfg.cudnn_benchmark)  # same backend flags as training
+    cfg.to_json(out_dir / "config.json")
+    train_df, val_df, test_df, n_items = _prepare(cfg, data_path, device)
+    model = SimDCLDualView(n_items=n_items, cfg=cfg).to(device)
+    model.load_state_dict(torch.load(ckpt, map_location=device, weights_only=True))
+    full_history = pd.concat([train_df, val_df, test_df]).reset_index(drop=True)
+    test = evaluate_fullsort(model, test_df, full_history, cfg, device)
+    _write_test_outputs(out_dir, test, model)
     return test

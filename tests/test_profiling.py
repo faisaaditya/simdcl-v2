@@ -1,0 +1,175 @@
+"""Epoch profiler and GOAA gradient check (phase B PLAN T9). CPU only."""
+
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+import simdcl.contrastive
+import simdcl.graph
+import simdcl.models
+import simdcl.train
+from simdcl.augment import augment
+from simdcl.profiling import goaa_check_run, goaa_grad_check, profile_epoch
+from simdcl.train import run_training
+
+CPU = torch.device("cpu")
+N_BATCHES = 2
+GRAPH_CALLS_PER_STEP = 2  # forward_gnn(seq) + forward_gnn(seq_aug)
+
+
+def test_graph_time_only_in_train_window(tiny_cfg, inter_file):
+    """
+    Given dualview_full defaults and 2 batches on CPU, where the validation pass also calls
+    batch_graph (once per eval user batch)
+    When profile_epoch
+    Then graph_calls = 2 × n_batches — graph building is attributed to the train step only, and
+    eval calls count toward eval_val (SPEC §4).
+    """
+    # Act
+    res = profile_epoch(tiny_cfg, inter_file, CPU, n_batches=N_BATCHES)
+
+    # Assert
+    assert res["graph_calls"] == GRAPH_CALLS_PER_STEP * N_BATCHES
+
+
+STEP_SEGMENTS = ("data_loading", "graph", "augment", "goaa", "forward", "backward_optimizer")
+ALL_KEYS = {*STEP_SEGMENTS, "eval_val", "total", "n_batches", "graph_calls"}
+
+
+def test_profile_segments_present_nonnegative(tiny_cfg, inter_file):
+    # Act
+    res = profile_epoch(tiny_cfg, inter_file, CPU, n_batches=N_BATCHES)
+
+    # Assert
+    assert set(res) == ALL_KEYS
+    assert all(res[k] >= 0 for k in ALL_KEYS)
+    assert res["total"] >= sum(res[k] for k in STEP_SEGMENTS)
+
+
+INJECTED_ERROR = "injected train_step failure"
+
+
+def _wrapped_names_are_originals():
+    return (simdcl.train.goaa is simdcl.contrastive.goaa
+            and simdcl.train.augment is augment
+            and simdcl.models.batch_graph is simdcl.graph.batch_graph)
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["normal", "raises"])
+def test_wrappers_restored(tiny_cfg, inter_file, monkeypatch, fails):
+    """
+    Given a profiling call that finishes, or one whose train step raises midway
+    When profile_epoch returns or raises
+    Then simdcl.train.goaa, simdcl.train.augment and simdcl.models.batch_graph are the original
+    objects again — a leaked timing wrapper would silently slow every later training run.
+    """
+    # Arrange
+    if fails:
+        def fail(*args, **kwargs):
+            raise RuntimeError(INJECTED_ERROR)
+        monkeypatch.setattr(simdcl.train.Trainer, "train_step", fail)
+
+    # Act
+    if fails:
+        with pytest.raises(RuntimeError, match=INJECTED_ERROR):
+            profile_epoch(tiny_cfg, inter_file, CPU, n_batches=N_BATCHES)
+    else:
+        profile_epoch(tiny_cfg, inter_file, CPU, n_batches=N_BATCHES)
+
+    # Assert
+    assert _wrapped_names_are_originals()
+
+
+GRAD_SEQ = [[0, 0, 1, 2, 3], [0, 4, 5, 6, 7], [1, 2, 3, 4, 5], [0, 0, 0, 8, 9]]
+
+
+def test_goaa_grad_check_cpu(tiny_model, tiny_cfg):
+    """
+    Given tiny_model and a batch on CPU
+    When goaa_grad_check
+    Then "off" (fp32) reports a finite GOAA gradient norm and a zero fraction in [0, 1], and "on"
+    (CUDA autocast) is None on CPU — manual check 2 (gradient underflow under AMP) needs a GPU.
+    """
+    # Act
+    res = goaa_grad_check(tiny_model, torch.tensor(GRAD_SEQ), tiny_cfg, CPU)
+
+    # Assert
+    assert math.isfinite(res["off"]["grad_norm"])
+    assert 0.0 <= res["off"]["zero_frac"] <= 1.0
+    assert res["on"] is None
+
+
+PROFILE_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "profile_epoch.py"
+EXIT_OK = 0
+
+
+def test_profile_epoch_help_subprocess(tmp_path):
+    """
+    Given the venv interpreter and a CWD outside the repo
+    When scripts/profile_epoch.py --help runs
+    Then it exits 0 — the script finds src/ itself (D5). Not in the T9 Test Plan; added so the
+    script has a failing test first.
+    """
+    # Act
+    result = subprocess.run([sys.executable, str(PROFILE_SCRIPT), "--help"], cwd=tmp_path,
+                            capture_output=True, text=True)
+
+    # Assert
+    assert result.returncode == EXIT_OK, result.stderr
+    assert "--batches" in result.stdout
+    assert "--checkpoint" in result.stdout
+
+
+def test_goaa_grad_check_zero_frac_nonpad(tiny_model, tiny_cfg):
+    """
+    Given a batch with left padding on CPU (fp32)
+    When goaa_grad_check
+    Then zero_frac_nonpad (non-PAD positions of the view only) is 0 while zero_frac (all
+    elements) is > 0 — PAD positions always have zero gradient (S1), so only the non-PAD
+    fraction can reveal fp16 underflow under AMP (manual check 2, added after T9 review).
+    """
+    # Act
+    off = goaa_grad_check(tiny_model, torch.tensor(GRAD_SEQ), tiny_cfg, CPU)["off"]
+
+    # Assert
+    assert off["zero_frac_nonpad"] == 0.0
+    assert off["zero_frac"] > 0.0
+
+
+def test_goaa_check_run_loads_checkpoint(tiny_cfg, inter_file, tmp_path):
+    """
+    Given the best.pt of a 2-epoch CPU run
+    When goaa_check_run with and without that checkpoint
+    Then both report a finite fp32 gradient norm and they differ — the check runs on the trained
+    weights, not only on a fresh model (manual check 2, added after T9 review).
+    """
+    # Arrange
+    run_training(tiny_cfg, inter_file, tmp_path / "run", CPU)
+
+    # Act
+    fresh = goaa_check_run(tiny_cfg, inter_file, CPU)
+    trained = goaa_check_run(tiny_cfg, inter_file, CPU, ckpt=tmp_path / "run" / "best.pt")
+
+    # Assert
+    assert math.isfinite(fresh["off"]["grad_norm"]) and math.isfinite(trained["off"]["grad_norm"])
+    assert trained["off"]["grad_norm"] != fresh["off"]["grad_norm"]
+
+
+WORKERS = 2
+
+
+def test_profile_epoch_rejects_loader_workers(tiny_cfg, inter_file):
+    """
+    Given a config with loader_workers = 2
+    When profile_epoch
+    Then ValueError naming loader_workers — the profiler times the in-step graph path
+    (workers = 0) only, and must not silently profile another path than the config describes
+    (code review finding Q1).
+    """
+    # Act / Assert
+    with pytest.raises(ValueError, match="loader_workers"):
+        profile_epoch(tiny_cfg.with_overrides(loader_workers=WORKERS), inter_file, CPU, n_batches=N_BATCHES)

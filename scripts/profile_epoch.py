@@ -1,0 +1,81 @@
+"""Profile one epoch: python scripts/profile_epoch.py --dataset ml-1m --variant dualview_full --batches 200
+
+Prints seconds and % of the train step per segment and writes
+results/profile/<dataset>_<variant>.json (segments, GOAA gradient check, config, env, git).
+With --checkpoint <best.pt> only the GOAA gradient check runs, on those weights, and is written to
+results/profile/<dataset>_<variant>_goaa_<run>.json (<run> = name of the checkpoint's run dir).
+Thin CLI over simdcl.profiling (phase B PLAN D5). Run alone on the GPU (CLAUDE.md).
+"""
+
+import argparse
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))  # package is not installed (D5)
+
+import torch  # noqa: E402
+
+from simdcl.experiment import (RESULTS_ROOT, RunSpec, build_config, dataset_path, env_info,  # noqa: E402
+                               git_info, load_experiments)
+from simdcl.profiling import goaa_check_run, profile_epoch  # noqa: E402
+
+STEP_SEGMENTS = ("data_loading", "graph", "augment", "goaa", "forward", "backward_optimizer")
+DEFAULT_SEED = 42
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dataset", default="ml-1m")
+    parser.add_argument("--variant", default="dualview_full")
+    parser.add_argument("--batches", type=int, default=200)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--checkpoint", type=Path, default=None,
+                        help="best.pt: run only the GOAA gradient check on these weights")
+    args = parser.parse_args(argv)
+
+    exp = load_experiments()
+    device = torch.device(args.device)
+    cfg = build_config(RunSpec(tier=None, dataset=args.dataset, variant=args.variant, seed=DEFAULT_SEED), exp)
+    data = dataset_path(exp, args.dataset)
+    if args.checkpoint is not None:
+        _checkpoint_check(args, cfg, data, device)
+        return
+    segments = profile_epoch(cfg, data, device, n_batches=args.batches)
+    grad_check = goaa_check_run(cfg, data, device)  # manual check 2 on a fresh model
+
+    step = sum(segments[k] for k in STEP_SEGMENTS)
+    print(f"{'segment':<20}{'seconds':>10}{'% of step':>12}")
+    for k in STEP_SEGMENTS:
+        print(f"{k:<20}{segments[k]:>10.3f}{100 * segments[k] / step:>11.1f}%")
+    print(f"{'step (sum)':<20}{step:>10.3f}")
+    print(f"{'eval_val':<20}{segments['eval_val']:>10.3f}")
+    print(f"{'total':<20}{segments['total']:>10.3f}  ({segments['n_batches']} batches, "
+          f"{segments['graph_calls']} graph calls)")
+    print(f"GOAA grad check: {grad_check}")
+
+    out = RESULTS_ROOT / "profile" / f"{args.dataset}_{args.variant}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"segments": segments, "step_seconds": step,
+                               "percent_of_step": {k: 100 * segments[k] / step for k in STEP_SEGMENTS},
+                               "goaa_grad_check": grad_check, "requested_batches": args.batches,
+                               "config": asdict(cfg), "env": env_info(), "git": git_info()}, indent=2) + "\n")
+    print(f"wrote {out}")
+
+
+def _checkpoint_check(args, cfg, data, device):
+    """Manual check 2 on trained weights. The config comes from the preset, as for the run that
+    wrote the checkpoint; pass the matching --dataset/--variant."""
+    grad_check = goaa_check_run(cfg, data, device, ckpt=args.checkpoint)
+    print(f"GOAA grad check ({args.checkpoint}): {grad_check}")
+    run = "_".join(args.checkpoint.resolve().parent.parts[-2:])  # e.g. dualview_full__smoke_seed42
+    out = RESULTS_ROOT / "profile" / f"{args.dataset}_{args.variant}_goaa_{run}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"checkpoint": str(args.checkpoint), "goaa_grad_check": grad_check,
+                               "config": asdict(cfg), "env": env_info(), "git": git_info()}, indent=2) + "\n")
+    print(f"wrote {out}")
+
+
+if __name__ == "__main__":
+    main()

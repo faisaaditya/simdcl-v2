@@ -110,6 +110,18 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Added
 
+- **Experiment tiers** in `configs/experiments.json` (`SPEC-PHASE-B.md` §6 as amended, phase
+  B PLAN D6, D7, D13), each with a `priority`; seeds 42/43/44, datasets steam, lfm1b-tracks,
+  ml-1m: Tier `1` = the four variants (36 runs); `2a` = `no_cl`, `no_adaptive_phi`,
+  `pos_quantile_0`, `cl_schedule_legacy` (36); `2b` = `cl_trm_only`, `cl_gnn_only` (the
+  notebook's renormalized weights, Tabel 4.7), `no_adv`, `no_struct_aug`, `no_noise` (45);
+  `3` = `adv_steps_2`, `cl_trm_only_norenorm`, `cl_gnn_only_norenorm` (27 train) and
+  `exclude_seen_false` as eval-only on lfm1b-tracks (3). Every `(variant, tag)` belongs to one
+  tier. `scripts/run_experiment.py --tier T` runs a tier sequentially (`--tier 2` = 2a then
+  2b); `--dry-run` prints one line per run and `tier <t>: <n> runs` per sub-tier (with the
+  train/eval-only split when mixed) without training. Eval-only runs need the Tier 1 run of
+  the same dataset/seed first. No tier was run in phase B.
+
 - **Experiment runner** `scripts/run_experiment.py` (thin CLI) over `src/simdcl/experiment.py`
   (`SPEC-PHASE-B.md` §2, phase B PLAN D5, D10, D11, D13). One run = (dataset, variant, seed,
   tag, overrides) → `results/<dataset>/<variant>[__<tag>]/seed<k>/` with `config.json`,
@@ -130,8 +142,7 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
     checked to resolve inside `results/` (symlinks included).
   - `mode = "eval_only"` re-evaluates the finished no-tag run of the same dataset/variant/seed
     with `evaluate_checkpoint`, using that run's `config.json` plus the spec's overrides (D13);
-    `ValueError` if the source run has no `test.json`. `--tier`/`--dry-run` are parsed but not
-    implemented yet (next phase B commit).
+    `ValueError` if the source run has no `test.json`.
 
 - **Eval-only re-evaluation** `train.evaluate_checkpoint(cfg, data_path, ckpt, out_dir,
   device)` (phase B PLAN D13): loads a saved `best.pt` and evaluates the test split with

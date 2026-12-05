@@ -9,8 +9,8 @@ import pytest
 import torch
 
 from simdcl.config import Config
-from simdcl.experiment import (REPO_ROOT, RunSpec, _ensure_inside, build_config, dataset_path, run_dir,
-                               run_one)
+from simdcl.experiment import (REPO_ROOT, RunSpec, _ensure_inside, build_config, dataset_path, expand_tier,
+                               format_dry_run, load_experiments, run_dir, run_one)
 
 CPU = torch.device("cpu")
 DATASET = "tiny"
@@ -370,3 +370,140 @@ def test_runs_csv_best_epoch_is_saved_epoch(repo, results_root, base, exp):
     # Assert
     saved_epoch = json.loads((run_dir(spec, results_root) / "test.json").read_text())["saved_epoch"]
     assert _runs(results_root).iloc[0]["best_epoch"] == saved_epoch
+
+
+TIER1_VARIANTS = {"dualview_full", "trm_only", "gnn_only", "simdcl_single"}
+ALL_DATASETS = {"steam", "lfm1b-tracks", "ml-1m"}
+TIER_SEEDS = {42, 43, 44}
+TIER1_RUNS = 36
+
+
+def test_tier1_expands_to_36_unique_runs():
+    # Act
+    specs = expand_tier(load_experiments(), "1")
+
+    # Assert
+    keys = {(s.dataset, s.variant, s.tag, s.seed) for s in specs}
+    assert len(specs) == len(keys) == TIER1_RUNS
+    assert {s.variant for s in specs} == TIER1_VARIANTS
+    assert {s.dataset for s in specs} == ALL_DATASETS
+    assert {s.seed for s in specs} == TIER_SEEDS
+
+
+SUBTIER_RUNS = {"2a": 36, "2b": 45, "3": 30}
+TIER3_TRAIN, TIER3_EVAL_ONLY = 27, 3
+
+
+def test_subtier_counts():
+    """
+    Given the repo's configs/experiments.json
+    When each sub-tier is expanded
+    Then 2a = 36, 2b = 45, 3 = 30 (27 train, 3 eval-only), and "2" = 2a then 2b (81) — the
+    developer's tier split (PLAN D6).
+    """
+    # Arrange
+    exp = load_experiments()
+
+    # Act
+    counts = {t: len(expand_tier(exp, t)) for t in SUBTIER_RUNS}
+    tier2 = expand_tier(exp, "2")
+    modes = [s.mode for s in expand_tier(exp, "3")]
+
+    # Assert
+    assert counts == SUBTIER_RUNS
+    assert (modes.count("train"), modes.count("eval_only")) == (TIER3_TRAIN, TIER3_EVAL_ONLY)
+    assert tier2 == expand_tier(exp, "2a") + expand_tier(exp, "2b")
+
+
+def test_per_run_datasets_override():
+    # Act
+    specs = [s for s in expand_tier(load_experiments(), "3") if s.tag == "exclude_seen_false"]
+
+    # Assert
+    assert len(specs) == TIER3_EVAL_ONLY
+    assert {s.dataset for s in specs} == {"lfm1b-tracks"}
+
+
+ALL_TIERS = ("1", "2a", "2b", "3")
+
+
+def test_all_specs_pass_config_validation():
+    """
+    Given every spec of every tier in the repo's configs/experiments.json
+    When build_config with the production base.json
+    Then it succeeds — a preset/override combination rejected by Config (PLAN D3) would only
+    surface hours into a tier run.
+    """
+    # Arrange
+    exp = load_experiments()
+
+    # Act
+    configs = [build_config(s, exp) for t in ALL_TIERS for s in expand_tier(exp, t)]
+
+    # Assert
+    assert len(configs) == TIER1_RUNS + sum(SUBTIER_RUNS.values())
+
+
+def test_variant_tag_unique_across_tiers():
+    """
+    Given all tiers
+    When (variant, tag) pairs are collected per tier
+    Then every pair belongs to exactly one tier — the Wilcoxon family (dataset, tier) is looked
+    up by (variant, tag) (PLAN D8, G8).
+    """
+    # Arrange
+    exp = load_experiments()
+
+    # Act
+    tiers_of = {}
+    for tier in ALL_TIERS:
+        for pair in {(s.variant, s.tag) for s in expand_tier(exp, tier)}:
+            tiers_of.setdefault(pair, []).append(tier)
+
+    # Assert
+    assert all(len(tiers) == 1 for tiers in tiers_of.values()), tiers_of
+
+
+UNKNOWN_TIER = "9"
+
+
+def test_unknown_tier_raises():
+    # Act / Assert
+    with pytest.raises(ValueError, match="2a") as exc:
+        expand_tier(load_experiments(), UNKNOWN_TIER)
+    assert all(t in str(exc.value) for t in ALL_TIERS)
+
+
+EXPECTED_DRY_RUN_SUMMARY = ("tier 2a: 36 runs", "tier 2b: 45 runs", "tier 3: 30 runs (27 train, 3 eval-only)")
+
+
+def test_dry_run_reports_subtier_counts():
+    # Arrange
+    exp = load_experiments()
+    specs = expand_tier(exp, "2") + expand_tier(exp, "3")
+
+    # Act
+    text = format_dry_run(specs)
+
+    # Assert
+    lines = text.splitlines()
+    assert all(summary in lines for summary in EXPECTED_DRY_RUN_SUMMARY)
+    assert len(lines) == len(specs) + len(EXPECTED_DRY_RUN_SUMMARY)
+
+
+def test_run_experiment_tier_dry_run_subprocess(tmp_path):
+    """
+    Given the CLI with --tier 1 --dry-run, started outside the repo
+    When it runs
+    Then it exits 0 and prints the 36 run lines plus "tier 1: 36 runs" without training (PLAN
+    Verification; not in the T7 Test Plan, added so the script change has a failing test first).
+    """
+    # Act
+    result = subprocess.run([sys.executable, str(RUN_EXPERIMENT), "--tier", "1", "--dry-run"], cwd=tmp_path,
+                            capture_output=True, text=True)
+
+    # Assert
+    lines = result.stdout.splitlines()
+    assert result.returncode == EXIT_OK, result.stderr
+    assert lines[-1] == f"tier 1: {TIER1_RUNS} runs"
+    assert len(lines) == TIER1_RUNS + 1

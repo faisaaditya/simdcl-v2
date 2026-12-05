@@ -9,5 +9,27 @@
     "trm_only": {"cl_weight": 0, "lambda_gnn": 0},
     "gnn_only": {"cl_weight": 0, "lambda_trm": 0},
     "simdcl_single": {"lambda_trm": 1.0, "lambda_gnn": 0}
+  },
+  "tiers": {
+    "1": {"priority": 1, "datasets": ["steam", "lfm1b-tracks", "ml-1m"], "seeds": [42, 43, 44],
+          "runs": [{"variant": "dualview_full"}, {"variant": "trm_only"},
+                   {"variant": "gnn_only"}, {"variant": "simdcl_single"}]},
+    "2a": {"priority": 2, "datasets": ["steam", "lfm1b-tracks", "ml-1m"], "seeds": [42, 43, 44],
+           "runs": [{"variant": "dualview_full", "tag": "no_cl", "overrides": {"cl_weight": 0}},
+                    {"variant": "dualview_full", "tag": "no_adaptive_phi", "overrides": {"adaptive_phi": false}},
+                    {"variant": "dualview_full", "tag": "pos_quantile_0", "overrides": {"pos_quantile": 0}},
+                    {"variant": "dualview_full", "tag": "cl_schedule_legacy", "overrides": {"cl_schedule": "legacy_rise"}}]},
+    "2b": {"priority": 3, "datasets": ["steam", "lfm1b-tracks", "ml-1m"], "seeds": [42, 43, 44],
+           "runs": [{"variant": "dualview_full", "tag": "cl_trm_only", "overrides": {"lambda_trm": 1.0, "lambda_gnn": 0}},
+                    {"variant": "dualview_full", "tag": "cl_gnn_only", "overrides": {"lambda_trm": 0, "lambda_gnn": 1.0}},
+                    {"variant": "dualview_full", "tag": "no_adv", "overrides": {"adv_steps": 0}},
+                    {"variant": "dualview_full", "tag": "no_struct_aug", "overrides": {"da_methods": ["gn"]}},
+                    {"variant": "dualview_full", "tag": "no_noise", "overrides": {"noise_ratio": 0}}]},
+    "3": {"priority": 4, "datasets": ["steam", "lfm1b-tracks", "ml-1m"], "seeds": [42, 43, 44],
+          "runs": [{"variant": "dualview_full", "tag": "adv_steps_2", "overrides": {"adv_steps": 2}},
+                   {"variant": "dualview_full", "tag": "cl_trm_only_norenorm", "overrides": {"lambda_gnn": 0}},
+                   {"variant": "dualview_full", "tag": "cl_gnn_only_norenorm", "overrides": {"lambda_trm": 0}},
+                   {"variant": "dualview_full", "tag": "exclude_seen_false", "mode": "eval_only",
+                    "overrides": {"exclude_seen": false}, "datasets": ["lfm1b-tracks"]}]}
   }
 }

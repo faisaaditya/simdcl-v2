@@ -45,6 +45,32 @@ def load_experiments(path: Path = EXPERIMENTS_JSON) -> dict:
     return json.loads(Path(path).read_text())
 
 
+def expand_tier(exp: dict, tier: str) -> list[RunSpec]:
+    """Tier -> RunSpecs (run-major, then dataset, then seed). A run's own "datasets" replaces the
+    tier's."""
+    if tier == "2":  # Tier 2 = 2a then 2b (PLAN D6); specs keep their sub-tier
+        return expand_tier(exp, "2a") + expand_tier(exp, "2b")
+    if tier not in exp["tiers"]:
+        raise ValueError(f"Unknown tier {tier!r}; known: {sorted(exp['tiers'])} and '2' (= 2a + 2b)")
+    t = exp["tiers"][tier]
+    return [RunSpec(tier=tier, dataset=ds, variant=run["variant"], seed=seed, tag=run.get("tag"),
+                    overrides=run.get("overrides", {}), mode=run.get("mode", "train"))
+            for run in t["runs"] for ds in run.get("datasets", t["datasets"]) for seed in t["seeds"]]
+
+
+def format_dry_run(specs: list[RunSpec]) -> str:
+    """One line per run, then "tier <t>: <n> runs" per sub-tier (in order of appearance), with
+    "(<train> train, <eval> eval-only)" when a sub-tier mixes modes."""
+    lines = [f"[tier {s.tier}] {s.dataset} {s.variant}{'__' + s.tag if s.tag else ''} seed{s.seed} "
+             f"{s.mode} {json.dumps(s.overrides, sort_keys=True)}" for s in specs]
+    for tier in dict.fromkeys(s.tier for s in specs):
+        modes = [s.mode for s in specs if s.tier == tier]
+        n_eval = modes.count("eval_only")
+        mixed = f" ({len(modes) - n_eval} train, {n_eval} eval-only)" if 0 < n_eval < len(modes) else ""
+        lines.append(f"tier {tier}: {len(modes)} runs{mixed}")
+    return "\n".join(lines)
+
+
 def build_config(spec: RunSpec, exp: dict, base: Path = BASE_JSON) -> Config:
     """base.json -> variant preset -> spec.overrides -> seed, applied in ONE with_overrides call
     (validation runs on the final combination only, PLAN D3)."""

@@ -1,4 +1,4 @@
-"""Run one experiment: python scripts/run_experiment.py --dataset ml-1m --variant trm_only --seed 42
+"""Run one experiment (--dataset ml-1m --variant trm_only --seed 42) or a tier (--tier 1 [--dry-run]).
 
 Thin CLI over simdcl.experiment (phase B PLAN D5). Results go to results/<dataset>/<variant>[__<tag>]/seed<k>/.
 """
@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))  # package 
 
 import torch  # noqa: E402
 
-from simdcl.experiment import RunSpec, load_experiments, run_one  # noqa: E402
+from simdcl.experiment import RunSpec, expand_tier, format_dry_run, load_experiments, run_one  # noqa: E402
 
 DEFAULT_SEED = 42
 
@@ -35,13 +35,20 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    if args.tier is not None or args.dry_run:
-        sys.exit("--tier and --dry-run are not implemented yet")
     exp = load_experiments()
-    spec = RunSpec(tier=None, dataset=args.dataset, variant=args.variant, seed=args.seed,
-                   tag=args.tag, overrides=args.overrides)
-    status = run_one(spec, exp, torch.device(args.device), allow_dirty=args.allow_dirty)
-    print(f"{status}: {spec}")
+    if args.tier is not None:
+        if args.overrides or args.tag:
+            sys.exit("--overrides/--tag apply to single runs only, not to --tier")
+        specs = expand_tier(exp, args.tier)  # "2" = 2a then 2b
+    else:
+        specs = [RunSpec(tier=None, dataset=args.dataset, variant=args.variant, seed=args.seed,
+                         tag=args.tag, overrides=args.overrides)]
+    if args.dry_run:
+        print(format_dry_run(specs))
+        return
+    for spec in specs:  # sequential: one GPU job at a time (CLAUDE.md)
+        status = run_one(spec, exp, torch.device(args.device), allow_dirty=args.allow_dirty)
+        print(f"{status}: {spec}")
 
 
 if __name__ == "__main__":

@@ -100,6 +100,26 @@ Notes:
   `deterministic` is false, so bitwise equality is not expected). Its epoch is ~15% faster
   than phase A (206–214 s vs 226–242 s); not attributed to a cause (one run each).
 
+### `loader_workers` measurement (phase B T11) — ml-1m, `dualview_full`, 2 epochs, seed 42, GPU (2026-12-05)
+
+- **Command:** `python scripts/run_experiment.py --dataset ml-1m --variant dualview_full --seed 42
+  --overrides '{"epochs": 2, "loader_workers": N}' --tag smoke_lwN --device cuda` for N = 0, 2, 4,
+  in one sequential chain (`results/phase-b-t11-gpu.log`, no other GPU job).
+- **Code:** commit `95c2e3b`, `dirty: false`. Saving = 1 − mean epoch_time / mean epoch_time (N = 0).
+
+| loader_workers | epoch_time ep1 / ep2 | mean | saving vs 0 | max_mem_alloc | scaler_skipped_steps | val NDCG@10 ep2 | test HR@10 / NDCG@10 |
+|---|---|---|---|---|---|---|---|
+| 0 (baseline) | 208.3 / 210.9 s | 209.6 s | — | 178,811,904 B | 1 / 2 | 0.1116 | 0.2030 / 0.1108 |
+| 2 | 192.5 / 195.8 s | 194.2 s | **7.4%** | 178,811,904 B | 1 / 2 | 0.1125 | 0.2022 / 0.1107 |
+| 4 | 229.6 / 206.3 s | 218.0 s | **−4.0%** | 178,811,904 B | 1 / 2 | 0.1118 | 0.2025 / 0.1106 |
+
+Decision: below the 15% threshold → **default stays `loader_workers = 0`**; no `defaults` block in
+`configs/experiments.json`. Metrics differ slightly between the three GPU runs because
+`deterministic` is false on GPU; on CPU with the same seed 0 and 2 workers are identical
+(`test_optimized_matches_reference_validation_metrics`). One run per setting: the 4-worker
+epoch 1 (229.6 s) is the slowest epoch measured, so ±10 s run-to-run noise is plausible; the
+cause is not investigated.
+
 ### Manual checks after code review (2026-12-04)
 
 | # | Check | Status |

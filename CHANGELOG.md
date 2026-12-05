@@ -27,6 +27,12 @@ entry states the decision it relies on.
   no OOM, 0–3 GradScaler-skipped steps per epoch, peak memory 91–171 MiB; numbers in
   `docs/ENVIRONMENT.md`. No config default changed.
 - Tests: 259 passed on CPU; `pytest --cov=src` total 98%.
+- **T11 result (`loader_workers`, `docs/ENVIRONMENT.md`):** dualview_full ml-1m 2-epoch smoke,
+  mean epoch_time 209.6 s (0 workers), 194.2 s (2, **−7.4%**), 218.0 s (4, +4.0%); below the 15%
+  threshold, so the default stays 0 and no `defaults` block is added to `configs/experiments.json`.
+  The option stays available. Phase C backlog: with `loader_workers > 0` on long runs, watch for a
+  fork deadlock (no epoch log line for far longer than the normal epoch_time); fallback
+  `loader_workers = 0`. Also phase C backlog: GOAA in fp32 (see the GOAA entry above).
 
 ### Changed
 

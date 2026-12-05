@@ -56,6 +56,45 @@ def test_cl_lambda_reaches_zero_at_last_epoch():
     assert lam == pytest.approx(0.0, abs=1e-12)
 
 
+ALL_EPOCHS = range(TOTAL + 1)
+
+
+def test_cl_lambda_decay_is_default():
+    """
+    Given epochs 0..total
+    When cl_lambda is called without schedule and with schedule="decay"
+    Then the values are identical — the default must stay the phase A (B5-fixed) schedule.
+    """
+    # Act
+    default = [cl_lambda(e, TOTAL, BASE, WARMUP) for e in ALL_EPOCHS]
+    decay = [cl_lambda(e, TOTAL, BASE, WARMUP, schedule="decay") for e in ALL_EPOCHS]
+
+    # Assert
+    assert default == decay
+
+
+LEGACY_RISE = "legacy_rise"
+
+
+def test_cl_lambda_legacy_rise():
+    """
+    Given schedule="legacy_rise"
+    When cl_lambda is evaluated for epochs 0..total
+    Then warm-up equals the default, values strictly rise after warm-up and reach base at
+    epoch == total — the notebook's base·(1−cos(πx))/2 (cell 13), kept as an option to measure
+    the B5 effect in phase C.
+    """
+    # Act
+    legacy = [cl_lambda(e, TOTAL, BASE, WARMUP, schedule=LEGACY_RISE) for e in ALL_EPOCHS]
+    default = [cl_lambda(e, TOTAL, BASE, WARMUP) for e in ALL_EPOCHS]
+
+    # Assert
+    assert legacy[: WARMUP + 1] == default[: WARMUP + 1]
+    after = legacy[WARMUP + 1:]
+    assert all(later > earlier for earlier, later in zip(after, after[1:]))
+    assert legacy[TOTAL] == pytest.approx(BASE)
+
+
 PATIENCE = 2
 
 

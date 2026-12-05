@@ -53,10 +53,17 @@ def _cosine_schedule(t, T, base):
     return base * (1 + math.cos(math.pi * x)) / 2
 
 
-def cl_lambda(epoch: int, total: int, base: float, warmup: int) -> float:
-    """= paper_adaptive_lambda (cell 13): linear warm-up, then cosine decay (thesis §3.11, B5)."""
+def cl_lambda(epoch: int, total: int, base: float, warmup: int, schedule: str = "decay") -> float:
+    """= paper_adaptive_lambda (cell 13): linear warm-up, then cosine decay (thesis §3.11, B5).
+
+    schedule="legacy_rise" keeps the notebook's base·(1−cos(πx))/2 after warm-up (rises to base
+    at epoch == total), to measure the B5 effect; the warm-up is the same for both.
+    """
     if epoch <= warmup:
         return base * (epoch / max(1, warmup))
+    if schedule == "legacy_rise":
+        x = (epoch - warmup) / max(1, total - warmup)
+        return base * (1 - math.cos(math.pi * x)) / 2
     return _cosine_schedule(epoch - warmup, total - warmup, base)
 
 
@@ -133,7 +140,8 @@ class Trainer:
             logits = self.model.rec_logits(seq_repr)
             rec_loss = F.cross_entropy(logits, tgt)
             cl_loss_trm, cl_loss_gnn = self.compute_cl_terms(seq, trm_repr, gnn_repr)
-            lambda_cl = cl_lambda(epoch, cfg.epochs, base=cfg.cl_weight, warmup=cfg.cl_warmup_epochs)
+            lambda_cl = cl_lambda(epoch, cfg.epochs, base=cfg.cl_weight, warmup=cfg.cl_warmup_epochs,
+                                  schedule=cfg.cl_schedule)
             loss = rec_loss + lambda_cl * (cfg.lambda_trm * cl_loss_trm + cfg.lambda_gnn * cl_loss_gnn)
             scaled_loss = loss / cfg.grad_accum_steps
 

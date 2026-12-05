@@ -7,7 +7,7 @@ import pytest
 import torch
 
 import simdcl.train
-from simdcl.train import run_training
+from simdcl.train import cl_lambda, run_training
 
 CPU = torch.device("cpu")
 OUTPUT_FILES = ("config.json", "metrics.csv", "best.pt", "test.json", "per_user_test.csv")
@@ -89,9 +89,9 @@ def test_empty_loader_raises(tiny_cfg, tmp_path, n_interactions):
     Given 3 users with 3 interactions (0 train samples) or 6 interactions (9 train samples) and
     batch_size 256 with drop_last=True
     When run_training
-    Then ValueError "empty training loader" is raised before training and no metrics.csv is
-    written — previously 0 samples raised torch's opaque num_samples error and 1 … batch_size − 1
-    samples ran without a single optimizer step but still wrote best.pt (T-6).
+    Then ValueError "empty training loader" is raised before training and neither metrics.csv
+    nor best.pt is written — previously 0 samples raised torch's opaque num_samples error and
+    1 … batch_size − 1 samples ran without a single optimizer step but still wrote best.pt (T-6).
     """
     # Arrange
     cfg = tiny_cfg.with_overrides(batch_size=EMPTY_LOADER_BATCH_SIZE)
@@ -102,3 +102,30 @@ def test_empty_loader_raises(tiny_cfg, tmp_path, n_interactions):
     with pytest.raises(ValueError, match="empty training loader"):
         run_training(cfg, inter, out_dir, CPU)
     assert not (out_dir / "metrics.csv").exists()
+    assert not (out_dir / "best.pt").exists()
+
+
+SCHEDULE_EPOCHS = 2
+NO_CL_WARMUP = 0  # epoch 2 is after warm-up, where decay and legacy_rise differ
+
+
+def test_run_training_uses_cl_schedule(inter_file, tiny_cfg, tmp_path):
+    """
+    Given cl_schedule="legacy_rise", no CL warm-up and 2 epochs
+    When run_training
+    Then the logged lambda_cl equals cl_lambda(..., schedule="legacy_rise") per epoch — the
+    config field must reach the trainer, not only cl_lambda (not in the T3 Test Plan; added so
+    the train_step change has a failing test first).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(cl_schedule="legacy_rise", cl_warmup_epochs=NO_CL_WARMUP,
+                                  epochs=SCHEDULE_EPOCHS)
+    out_dir = tmp_path / "run"
+    expected = [cl_lambda(e, cfg.epochs, cfg.cl_weight, cfg.cl_warmup_epochs, schedule=cfg.cl_schedule)
+                for e in range(1, cfg.epochs + 1)]
+
+    # Act
+    run_training(cfg, inter_file, out_dir, CPU)
+
+    # Assert
+    assert pd.read_csv(out_dir / "metrics.csv")["lambda_cl"].tolist() == pytest.approx(expected)

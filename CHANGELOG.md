@@ -90,6 +90,24 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Added
 
+- **Phase B config fields** (`SPEC-PHASE-B.md` §2/§5, phase B PLAN D1–D3), both in
+  `configs/base.json`; the defaults reproduce phase A exactly (golden test unchanged):
+  - `variant` ∈ `dualview_full` (default), `trm_only`, `gnn_only`, `simdcl_single`. The field
+    is validated now; the model and trainer use it from the following phase B commits.
+  - `cl_schedule` ∈ `decay` (default, the B5-fixed `base·(1+cos(πx))/2`) and `legacy_rise`
+    (the notebook's `base·(1−cos(πx))/2`, rising to `base` at the last epoch; cell 13), to
+    measure the B5 effect in phase C. The warm-up is the same for both.
+  - `Config.__post_init__` raises `ValueError` for: an unknown `variant` or `cl_schedule`;
+    `lambda_gnn ≠ 0` with a variant without GNN (`trm_only`, `simdcl_single`);
+    `lambda_trm ≠ 0` with `gnn_only`; `cl_weight ≠ 0` with `trm_only`/`gnn_only`;
+    `simdcl_single` with `cl_weight ≤ 0` or `lambda_trm ≤ 0`. `dualview_full` has no
+    `cl_weight` rule, so the `no_cl` ablation (`cl_weight = 0`) stays valid. Rationale: the
+    saved `config.json` must show the weights the model really used, and `trm_only` vs
+    `simdcl_single` must be distinguishable by config, not only by name.
+  - `Config.with_overrides` converts JSON lists to tuples for tuple-typed fields
+    (`da_methods`, `topks`), as `from_json` already did, so `--overrides`/`experiments.json`
+    values compare equal to a reloaded `config.json`.
+
 - `docs/ENVIRONMENT.md`: verified environment and measurements. First GPU smoke run (ml-1m,
   `base.json` with `epochs=2`, commit `155c383`): train_loss 7.347 → 6.587 (finite),
   epoch_time 241.7 s / 226.3 s (training + validation), `max_mem_alloc` 178.8 MB

@@ -11,6 +11,7 @@ import platform
 import subprocess
 import sys
 import time
+import traceback
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -135,7 +136,8 @@ def run_one(spec: RunSpec, exp: dict, device: torch.device, results_root: Path =
     eval-only needs a finished source run (same dataset/variant/seed, no tag) and uses its
     config.json + spec.overrides (D13); refuse an existing run dir whose config.json differs
     (G8); skip if test.json exists; rename an interrupted dir to seed<k>.incomplete-<timestamp>
-    (D11); write env.json, git.json, train.log (tee) and one results_root/runs.csv row."""
+    (D11); write env.json, git.json, train.log (stdout and stderr tee, plus the traceback of a
+    crash) and one results_root/runs.csv row."""
     git = git_info(repo)
     if git["dirty"] and not allow_dirty:
         raise RuntimeError(f"working tree of {repo} is dirty; commit first or pass --allow-dirty")
@@ -158,12 +160,17 @@ def run_one(spec: RunSpec, exp: dict, device: torch.device, results_root: Path =
     (out / "env.json").write_text(json.dumps(env_info(), indent=2) + "\n")
     (out / "git.json").write_text(json.dumps(git, indent=2) + "\n")
     t0 = time.time()
-    with open(out / "train.log", "w") as log, contextlib.redirect_stdout(_Tee(log, sys.stdout)):
+    with (open(out / "train.log", "w") as log, contextlib.redirect_stdout(_Tee(log, sys.stdout)),
+          contextlib.redirect_stderr(_Tee(log, sys.stderr))):  # warnings too (code review C5)
         data = dataset_path(exp, spec.dataset)
-        if spec.mode == "eval_only":
-            evaluate_checkpoint(cfg, data, source / "best.pt", out, device)
-        else:
-            run_training(cfg, data, out, device)
+        try:
+            if spec.mode == "eval_only":
+                evaluate_checkpoint(cfg, data, source / "best.pt", out, device)
+            else:
+                run_training(cfg, data, out, device)
+        except BaseException:
+            traceback.print_exc(file=log)  # log only: the caller still prints it to the console
+            raise
     _append_runs_csv(Path(results_root) / "runs.csv", spec, out, time.time() - t0, git["commit"])
     return "done"
 

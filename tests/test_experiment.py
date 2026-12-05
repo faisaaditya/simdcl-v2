@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 import torch
 
+import simdcl.experiment
 from simdcl.config import Config
 from simdcl.experiment import (REPO_ROOT, RunSpec, _ensure_inside, build_config, dataset_path, expand_tier,
                                format_dry_run, load_experiments, run_dir, run_one)
@@ -507,3 +508,61 @@ def test_run_experiment_tier_dry_run_subprocess(tmp_path):
     assert result.returncode == EXIT_OK, result.stderr
     assert lines[-1] == f"tier 1: {TIER1_RUNS} runs"
     assert len(lines) == TIER1_RUNS + 1
+
+
+STDERR_LINE = "UserWarning: injected warning on stderr"
+CRASH = "injected training crash"
+
+
+def _crashing_run_training(*args, **kwargs):
+    print(STDERR_LINE, file=sys.stderr)
+    raise RuntimeError(CRASH)
+
+
+def test_train_log_tees_stderr_and_traceback(repo, results_root, base, exp, monkeypatch):
+    """
+    Given a run whose training writes a warning to stderr and then raises
+    When run_one fails
+    Then train.log holds the warning and the traceback — a crashed run dir records its own cause
+    instead of leaving it only in the nohup log (code review finding C5).
+    """
+    # Arrange
+    monkeypatch.setattr(simdcl.experiment, "run_training", _crashing_run_training)
+
+    # Act
+    with pytest.raises(RuntimeError, match=CRASH):
+        run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+
+    # Assert
+    log = (run_dir(_spec(), results_root) / "train.log").read_text()
+    assert STDERR_LINE in log
+    assert f"RuntimeError: {CRASH}" in log
+
+
+def test_crashed_run_restores_streams_and_reruns_clean(repo, results_root, base, exp, monkeypatch):
+    """
+    Given a run that crashes inside training
+    When run_one raises and the same spec is run again with working training
+    Then stdout/stderr are the original streams after the crash, runs.csv has no row for the
+    crash, and the rerun keeps the crashed dir as seed42.incomplete-<ts> and finishes (D11, code
+    review finding T7).
+    """
+    # Arrange
+    stdout, stderr = sys.stdout, sys.stderr
+    monkeypatch.setattr(simdcl.experiment, "run_training", _crashing_run_training)
+
+    # Act
+    with pytest.raises(RuntimeError, match=CRASH):
+        run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+    streams_after_crash = (sys.stdout, sys.stderr)
+    runs_csv_after_crash = (results_root / "runs.csv").exists()
+    monkeypatch.undo()
+    status = run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+
+    # Assert
+    assert streams_after_crash == (stdout, stderr)
+    assert not runs_csv_after_crash
+    assert status == "done"
+    out = run_dir(_spec(), results_root)
+    assert len(list(out.parent.glob(f"{out.name}.incomplete-*"))) == 1
+    assert len(_runs(results_root)) == 1

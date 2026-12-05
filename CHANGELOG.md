@@ -130,6 +130,22 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Added
 
+- **`loader_workers`** config field (phase B T11, default 0 = unchanged behavior). With
+  `loader_workers > 0` the training DataLoader uses that many worker processes, whose
+  `collate_fn` (`data.collate_with_graph`) also builds the session graph of `seq` (CPU tensors
+  only; moved to the device in the main process); `forward(seq, graph)` / `train_step(..., graph)`
+  then skip `batch_graph` for `seq`. The graph of the augmented view is still built inside the
+  train step (augmentation uses the device RNG; moving it would change the numbers), so the
+  **upper bound is ≈ 27% of the train step** (data loading 18.2% + half of graph building 17.6%),
+  not 36%. `persistent_workers` is False on purpose: persistent workers skip the per-epoch
+  `_base_seed` draw from the global torch RNG and shift every later random number (caught by
+  `test_optimized_matches_reference_validation_metrics`: epoch 2 `train_loss` differed). With the
+  same seed on CPU, `loader_workers` 0 and 2 give identical metrics. Evaluation is unchanged.
+  Workers are forked (Linux default); Python warns that forking a multi-threaded process may
+  deadlock — none seen in tests. Whether the default changes is decided from GPU numbers.
+- Summary: every `smoke_*` tag (e.g. `smoke_lw2`) is excluded like `smoke` unless
+  `--include-tags smoke` (D12).
+
 - **Epoch profiler** `scripts/profile_epoch.py` over `src/simdcl/profiling.py` (`SPEC-PHASE-B.md`
   §4): seconds and % of the train step for data loading, graph building (train step only),
   augmentation, GOAA, forward, backward + optimizer, plus one validation pass, written to

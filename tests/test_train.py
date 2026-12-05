@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 import torch
 
+import simdcl.models
 import simdcl.train
 from simdcl.config import Config
 from simdcl.data import leave_last_2_split, load_interactions
@@ -339,3 +340,39 @@ def test_saved_epoch_matches_checkpoint(inter_file, tiny_cfg, tmp_path):
     val = evaluate_fullsort(model, val_df, pd.concat([train_df, val_df]).reset_index(drop=True), cfg, CPU)
     row = metrics.set_index("epoch").loc[saved_epoch]
     assert all(val.hr[k] == row[f"val_hr{k}"] and val.ndcg[k] == row[f"val_ndcg{k}"] for k in cfg.topks)
+
+
+TIMING_COLUMNS = ["epoch_time", "max_mem_alloc"]  # wall clock / CUDA only: not compared
+WORKERS = 2
+
+
+def test_optimized_matches_reference_validation_metrics(tiny_cfg, inter_file, tmp_path, monkeypatch):
+    """
+    Given tiny_cfg on CPU with the same seed, trained once with loader_workers = 0 and once with 2
+    When run_training finishes both
+    Then every metrics.csv column except timing is identical (validation HR/NDCG at every k,
+    losses, lambda, lr, grad norm) — moving the seq graph into DataLoader workers must not change
+    any number (SPEC §4, phase B T11) — and with workers the main process builds fewer graphs
+    (spy on simdcl.models.batch_graph, behavior unchanged), so the worker path really ran.
+    """
+    # Arrange
+    calls = {"n": 0}
+    original = simdcl.models.batch_graph
+
+    def counting(seq):
+        calls["n"] += 1
+        return original(seq)
+
+    monkeypatch.setattr(simdcl.models, "batch_graph", counting)
+
+    # Act
+    run_training(tiny_cfg, inter_file, tmp_path / "w0", torch.device("cpu"))
+    calls_reference, calls["n"] = calls["n"], 0
+    run_training(tiny_cfg.with_overrides(loader_workers=WORKERS), inter_file, tmp_path / "w2",
+                 torch.device("cpu"))
+
+    # Assert
+    reference = pd.read_csv(tmp_path / "w0" / "metrics.csv").drop(columns=TIMING_COLUMNS)
+    optimized = pd.read_csv(tmp_path / "w2" / "metrics.csv").drop(columns=TIMING_COLUMNS)
+    pd.testing.assert_frame_equal(optimized, reference, check_exact=True)
+    assert calls["n"] < calls_reference

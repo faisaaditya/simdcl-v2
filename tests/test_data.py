@@ -4,8 +4,10 @@ import csv
 
 import pandas as pd
 import pytest
+import torch
 
-from simdcl.data import SeqDataset, leave_last_2_split, load_interactions
+from simdcl.data import SeqDataset, collate_with_graph, leave_last_2_split, load_interactions
+from simdcl.graph import batch_graph
 
 EXPECTED_COLUMNS = ["user_idx", "item_idx", "timestamp"]
 FIRST_ITEM_IDX = 1  # PAD = 0
@@ -123,3 +125,30 @@ def test_missing_time_column_synthesizes_timestamp(tmp_path):
         g = df[df.user_idx == user_idx[user]]
         assert g.item_idx.tolist() == items
         assert g.timestamp.tolist() == rows
+
+
+COLLATE_DF = pd.DataFrame({"user_idx": [0] * 4 + [1] * 6,
+                           "item_idx": [1, 2, 1, 3, 4, 5, 4, 4, 6, 2],
+                           "timestamp": range(10)})
+CPU = torch.device("cpu")
+
+
+def test_collate_graph_matches_batch_graph():
+    """
+    Given SeqDataset samples (left padding, a repeated item)
+    When collate_with_graph stacks them, as a DataLoader worker would
+    Then u/seq/tgt equal the default collate and the graph equals batch_graph(seq), and every
+    tensor is on the CPU — forked workers must not touch CUDA (phase B T11).
+    """
+    # Arrange
+    ds = SeqDataset(COLLATE_DF, SEQ_LEN)
+    samples = [ds[i] for i in range(len(ds))]
+
+    # Act
+    u, seq, tgt, graph = collate_with_graph(samples)
+
+    # Assert
+    expected = torch.utils.data.default_collate(samples)
+    assert all(torch.equal(a, b) for a, b in zip((u, seq, tgt), expected))
+    assert all(torch.equal(a, b) for a, b in zip(graph, batch_graph(seq)))
+    assert all(t.device == CPU for t in (u, seq, tgt, *graph))

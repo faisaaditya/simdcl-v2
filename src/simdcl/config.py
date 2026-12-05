@@ -62,6 +62,7 @@ class Config:
     exclude_seen: bool = True  # S4: block hist[:-1] in full-sort eval (thesis behavior)
     variant: str = "dualview_full"  # phase B: model variant (PLAN D1/D3)
     cl_schedule: str = "decay"  # phase B: "decay" (B5 fix, default) or "legacy_rise" (notebook)
+    loader_workers: int = 0  # phase B T11: > 0 builds the seq graph in DataLoader workers
 
     def __post_init__(self):
         _validate(self)
@@ -97,6 +98,8 @@ def _validate(cfg: "Config") -> None:
         raise ValueError(f"Unknown variant {cfg.variant!r}; allowed: {VARIANTS}")
     if cfg.cl_schedule not in CL_SCHEDULES:
         raise ValueError(f"Unknown cl_schedule {cfg.cl_schedule!r}; allowed: {CL_SCHEDULES}")
+    if cfg.loader_workers < 0:
+        raise ValueError(f"loader_workers must be >= 0 (got {cfg.loader_workers})")
     if cfg.variant in VARIANTS_WITHOUT_GNN and cfg.lambda_gnn != 0:
         raise ValueError(f"variant {cfg.variant} has no GNN branch: lambda_gnn must be 0 "
                          f"(got {cfg.lambda_gnn})")

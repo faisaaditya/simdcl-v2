@@ -5,6 +5,7 @@ import contextlib
 import pytest
 import torch
 
+from simdcl.graph import batch_graph
 from simdcl.models import SimDCLDualView
 
 N_ITEMS = 41  # matches tiny_model: 40 items + PAD
@@ -220,3 +221,22 @@ def test_missing_branch_raises(tiny_cfg, variant, method, branch):
     # Act / Assert
     with pytest.raises(RuntimeError, match=f"variant {variant} has no {branch} branch"):
         getattr(model, method)(torch.tensor(LEFT_PADDED_BATCH))
+
+
+def test_forward_with_precomputed_graph_matches(tiny_model):
+    """
+    Given tiny_model in eval mode and a left-padded batch
+    When forward gets the graph precomputed by batch_graph (as from a DataLoader worker)
+    Then all three outputs are bitwise equal to forward building the graph itself (phase B T11).
+    """
+    # Arrange
+    tiny_model.eval()
+    seq = torch.tensor(LEFT_PADDED_BATCH)
+
+    # Act
+    with torch.no_grad():
+        reference = tiny_model(seq)
+        precomputed = tiny_model(seq, graph=batch_graph(seq))
+
+    # Assert
+    assert all(torch.equal(a, b) for a, b in zip(reference, precomputed))

@@ -102,17 +102,25 @@ DEFAULT_EXCLUDED_TAGS = ("smoke",)  # D12
 KEYS = ["dataset", "variant", "tag"]
 
 
+def _excluded(tag: str, include_tags) -> bool:
+    """D12: tag "smoke" and every "smoke_*" tag (e.g. smoke_lw2, T11) are dropped unless the tag
+    itself or its family ("smoke") is in include_tags."""
+    return tag not in include_tags and any(
+        (tag == family or tag.startswith(family + "_")) and family not in include_tags
+        for family in DEFAULT_EXCLUDED_TAGS)
+
+
 def collect(results_root: Path, include_tags=()) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Finished runs under results_root/<dataset>/<variant>[__<tag>]/seed<k>/ ->
     (runs: dataset, variant, tag, seed, hr@k, ndcg@k; per_user: dataset, variant, tag, seed,
-    user_idx, ndcg@10). No tag = "". Tag "smoke" is dropped unless in include_tags (D12)."""
+    user_idx, ndcg@10). No tag = "". Smoke tags are dropped unless included (_excluded, D12)."""
     runs, per_user = [], []
     for seed_dir in sorted(Path(results_root).glob("*/*/seed*")):
         m = RUN_DIR_PATTERN.fullmatch(seed_dir.name)
         if not m or not (seed_dir / "test.json").is_file():
             continue
         variant, _, tag = seed_dir.parent.name.partition("__")
-        if tag in DEFAULT_EXCLUDED_TAGS and tag not in include_tags:
+        if _excluded(tag, include_tags):
             continue
         key = {"dataset": seed_dir.parent.parent.name, "variant": variant, "tag": tag, "seed": int(m[1])}
         test = json.loads((seed_dir / "test.json").read_text())

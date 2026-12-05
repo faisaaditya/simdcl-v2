@@ -151,11 +151,12 @@ class Trainer:
         cl_gnn = self._cl_loss(gnn_repr, gnn_repr_aug) if self.cl_gnn_on else zero
         return cl_trm, cl_gnn
 
-    def train_step(self, seq, tgt, epoch: int) -> dict[str, float | bool | None]:
+    def train_step(self, seq, tgt, epoch: int, graph=None) -> dict[str, float | bool | None]:
+        """graph: precomputed graph of seq from a DataLoader worker (loader_workers > 0), or None."""
         cfg = self.cfg
         self.accum_step += 1
         with torch.autocast(device_type=self.device.type, enabled=self.use_amp):
-            seq_repr, trm_repr, gnn_repr = self.model(seq)
+            seq_repr, trm_repr, gnn_repr = self.model(seq, graph)
             logits = self.model.rec_logits(seq_repr)
             rec_loss = F.cross_entropy(logits, tgt)
             cl_loss_trm, cl_loss_gnn = self.compute_cl_terms(seq, trm_repr, gnn_repr)
@@ -214,7 +215,7 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
     if len(train_ds) < cfg.batch_size:  # T-6: checked before make_loader (0 samples fails inside it)
         raise ValueError(f"empty training loader: {len(train_ds)} samples < "
                          f"batch_size {cfg.batch_size} (drop_last=True)")
-    train_loader = make_loader(train_ds, cfg.batch_size, device)
+    train_loader = make_loader(train_ds, cfg.batch_size, device, workers=cfg.loader_workers)
 
     model = SimDCLDualView(n_items=n_items, cfg=cfg).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.wd)
@@ -237,10 +238,10 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
         totals = {"loss": 0.0, "rec": 0.0, "cl_trm": 0.0, "cl_gnn": 0.0}
         lam = 0.0
         skipped_steps, grad_norms = 0, []
-        for _, seq, tgt in train_loader:
+        for _, seq, tgt, *graph in train_loader:  # graph present only with loader_workers > 0
             seq = seq.to(device, non_blocking=True)
             tgt = tgt.to(device, non_blocking=True)
-            out = trainer.train_step(seq, tgt, epoch)
+            out = trainer.train_step(seq, tgt, epoch, graph[0] if graph else None)
             for k in totals:
                 totals[k] += out[k]
             lam = out["lambda_cl"]

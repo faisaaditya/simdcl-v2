@@ -373,3 +373,26 @@ def test_summary_tables_empty_results(tmp_path):
     assert tables["metrics_mean_std.csv"].empty
     assert tables["wilcoxon.csv"].empty
     assert set(tables["thesis_vs_v2.csv"]["origin"]) == {"thesis"}
+
+
+SMOKE_LW_TAG = "smoke_lw2"
+
+
+@pytest.mark.parametrize("include_tags", [(), ("smoke",)], ids=["default", "include_smoke"])
+def test_smoke_prefixed_tags_excluded_by_default(tmp_path, include_tags):
+    """
+    Given a dualview_full__smoke_lw2 run (T11 loader_workers measurement) next to Tier 1 runs
+    When collect
+    Then it is absent by default and present with include_tags=("smoke",): every smoke_* tag
+    belongs to the smoke family (D12, extended in phase B T11).
+    """
+    # Arrange
+    _write_runs(tmp_path, {**TIER1_RUNS, ("dualview_full", SMOKE_LW_TAG): TIER1_RUNS[("dualview_full", "")]})
+
+    # Act
+    runs, per_user = collect(tmp_path, include_tags=include_tags)
+
+    # Assert
+    expected = bool(include_tags)
+    assert (SMOKE_LW_TAG in set(runs["tag"])) == expected
+    assert (SMOKE_LW_TAG in set(per_user["tag"])) == expected

@@ -197,3 +197,19 @@ def test_valid_presets_pass(overrides):
 
     # Assert
     assert cfg.variant == overrides["variant"]
+
+
+NEGATIVE_WORKERS = -1
+
+
+def test_loader_workers_default_zero_and_negative_rejected():
+    """
+    Given the default Config and one with loader_workers = -1
+    When they are built
+    Then the default is 0 (graph built in the train step, phase A behavior) and a negative count
+    raises ValueError naming the field (phase B T11).
+    """
+    # Act / Assert
+    assert Config().loader_workers == 0
+    with pytest.raises(ValueError, match="loader_workers"):
+        Config(loader_workers=NEGATIVE_WORKERS)

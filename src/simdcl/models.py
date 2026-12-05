@@ -143,19 +143,21 @@ class SimDCLDualView(nn.Module):
     def forward_trm(self, seq: Tensor) -> Tensor:
         return self.encode_trm_from_emb(self.item_emb(seq), seq)
 
-    def forward_gnn(self, seq: Tensor) -> Tensor:
-        """SR-GNN over unique items, mapped back to positions via alias (B1)."""
+    def forward_gnn(self, seq: Tensor, graph=None) -> Tensor:
+        """SR-GNN over unique items, mapped back to positions via alias (B1). graph = precomputed
+        (alias, A, nodes) of seq, e.g. from collate_with_graph (phase B T11); None -> batch_graph."""
         if not self.use_gnn:
             raise RuntimeError(f"variant {self.variant} has no GNN branch")
-        alias, A, nodes = batch_graph(seq)
+        alias, A, nodes = batch_graph(seq) if graph is None else (t.to(seq.device) for t in graph)
         h = self.gnn(A, self.item_emb(nodes))  # per node
         h_pos = h.gather(1, alias.unsqueeze(-1).expand(-1, -1, h.size(-1)))  # back to positions
         return last_nonzero(h_pos, seq)
 
-    def forward(self, seq: Tensor) -> tuple[Tensor, Tensor | None, Tensor | None]:
-        """-> (seq_repr, trm_out or None, gnn_out or None). With one branch, seq_repr is its output."""
+    def forward(self, seq: Tensor, graph=None) -> tuple[Tensor, Tensor | None, Tensor | None]:
+        """-> (seq_repr, trm_out or None, gnn_out or None). With one branch, seq_repr is its output.
+        graph: optional precomputed graph of seq, passed to forward_gnn."""
         trm_out = self.forward_trm(seq) if self.use_trm else None
-        gnn_out = self.forward_gnn(seq) if self.use_gnn else None
+        gnn_out = self.forward_gnn(seq, graph) if self.use_gnn else None
         if trm_out is None:
             return gnn_out, None, gnn_out
         if gnn_out is None:

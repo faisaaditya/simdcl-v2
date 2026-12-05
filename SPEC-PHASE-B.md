@@ -26,6 +26,8 @@ Kejujuran penamaan:
 
 Untuk varian tanpa cabang tertentu, parameter cabang itu **tidak dibuat** (bukan sekadar tidak dipakai), supaya jumlah parameter yang dilaporkan jujur.
 
+> **Amandemen (developer, 2026-12-05):** `simdcl_single` adalah *preset config* (`lambda_trm = 1.0`, `lambda_gnn = 0`) di atas model yang sama dengan `trm_only`; `trm_only`/`gnn_only` memakai `cl_weight = 0`. Preset ada di `configs/experiments.json` (`variants`), aturan validasinya di `Config` (PLAN D2/D3).
+
 ## 2. Runner eksperimen
 
 `scripts/run_experiment.py` — satu run = (dataset, variant, seed, overrides).
@@ -52,6 +54,13 @@ Menutup celah aturan 5 yang tercatat di `docs/ENVIRONMENT.md` (commit run smoke 
 - Tabel mean ± std (atas seed) HR/NDCG@{5,10,20} per (dataset, variant, tag).
 - **Uji signifikansi:** NDCG@10 per user dirata-ratakan atas seed, lalu Wilcoxon signed-rank berpasangan (`scipy.stats.wilcoxon`) antara `dualview_full` dan tiap pembanding per dataset; koreksi Holm–Bonferroni atas jumlah pembanding per dataset. Laporkan statistik, p mentah, p terkoreksi, dan ukuran efek (median selisih per user).
 - Tabel "skripsi vs v2": angka skripsi dimasukkan sebagai konstanta bersumber (Tabel 4.4, 4.12–4.14) di satu file data, bukan di kode.
+
+> **Amandemen (developer, 2026-12-05):**
+> - Wilcoxon memakai `zero_method="pratt"`, dua sisi; selain median selisih juga dilaporkan `n_nonzero`, mean selisih, rank-biserial (peringkat |selisih| atas selisih ≠ 0 saja), dan fraksi selisih positif/negatif/nol. Semua selisih nol → stat 0, p 1, r 0.
+> - **Famili Holm–Bonferroni = (dataset, tier run pembanding)**, bukan "per dataset": p Tier 1 tidak berubah ketika tier lain selesai. Run di luar tier → famili `<dataset>/untiered`.
+> - Run **eval-only** (`exclude_seen_false`, Tier 3) **tidak** masuk uji Wilcoxon (checkpoint sama, protokol evaluasi berbeda), tetapi tetap ada di tabel mean ± std.
+> - Angka skripsi ada di `data/thesis_results.csv` (kolom `table,dataset,model,metric,value,source,note`; nama model berawalan `thesis_`), tidak dipetakan ke varian v2. Tabel `thesis_vs_v2.csv` berformat panjang dengan kolom `origin ∈ {thesis, v2}`.
+> - Run bertag `smoke` dikecualikan dari ringkasan kecuali `--include-tags smoke`.
 - Output: `results/summary/*.csv` dan, bila matplotlib dipakai, `results/summary/*.png`. Tidak menulis ke `docs/` (itu fase D).
 
 ## 4. Profiling (sebelum optimasi apa pun)
@@ -77,6 +86,12 @@ Setiap opsi baru: default = perilaku fase A, tes bahwa default tidak mengubah ha
 - **Tier 1:** `trm_only`, `gnn_only`, `simdcl_single`, `dualview_full` × {steam, lfm1b-tracks, ml-1m} × seed {42, 43, 44}.
 - **Tier 2 (ablation, dualview_full):** `no_cl` (cl_weight 0), `no_adaptive_phi`, `cl_trm_only`, `cl_gnn_only`, `no_adv` (adv_steps 0), `no_struct_aug` (da_methods ["gn"]), `no_noise` (noise_ratio 0), `pos_quantile_0`, `cl_schedule_legacy`.
 - **Tier 3 (opsional):** `exclude_seen=false` untuk lfm1b-tracks; `sasrec_canonical` bila dibuat.
+
+> **Amandemen (developer, 2026-12-05)** — isi `configs/experiments.json` yang berlaku; tiap tier punya field `priority`:
+> - **Tier 1** (priority 1, 36 run): seperti di atas.
+> - **Tier 2a** (priority 2, 36 run): `no_cl`, `no_adaptive_phi`, `pos_quantile_0`, `cl_schedule_legacy`.
+> - **Tier 2b** (priority 3, 45 run): `cl_trm_only` (`lambda_trm 1.0, lambda_gnn 0`), `cl_gnn_only` (`lambda_trm 0, lambda_gnn 1.0`) — bobot ter-renormalisasi seperti notebook (Tabel 4.7) — serta `no_adv`, `no_struct_aug`, `no_noise`. `--tier 2` = 2a lalu 2b.
+> - **Tier 3** (priority 4, 27 run latih + 3 eval-only): `adv_steps_2` (hanya bila `no_adv` di Tier 2b menunjukkan efek GOAA yang berarti), `cl_trm_only_norenorm` (`lambda_gnn 0`), `cl_gnn_only_norenorm` (`lambda_trm 0`); `exclude_seen_false` untuk lfm1b-tracks adalah **evaluasi ulang eval-only checkpoint Tier 1** `dualview_full` (tanpa melatih ulang). `sasrec_canonical` tidak dibuat di fase B.
 
 ## 7. Backlog fase A yang masuk fase B
 

@@ -447,3 +447,42 @@ def test_wilcoxon_uses_only_seeds_present_in_both_runs():
     row = table.set_index("comparison").loc["dualview_full vs trm_only"]
     assert row["p"] == pytest.approx(expected["p"])
     assert (row["n_seeds_base"], row["n_seeds_other"]) == (len(SEEDS), 1)
+
+
+DISJOINT_OTHER_USERS = range(100, 110)
+
+
+def test_no_shared_users_gives_nan_p():
+    """
+    Given base and other with no user in common
+    When paired_wilcoxon
+    Then n_users = 0 and stat/p are NaN, not p = 1 — "no data" must not read as "no difference"
+    (code review finding C4).
+    """
+    # Arrange
+    base = pd.Series(np.full(len(BASE_USERS), 0.5), index=pd.Index(BASE_USERS, name="user_idx"))
+    other = pd.Series(np.full(len(DISJOINT_OTHER_USERS), 0.5), index=pd.Index(DISJOINT_OTHER_USERS, name="user_idx"))
+
+    # Act
+    res = paired_wilcoxon(base, other)
+
+    # Assert
+    assert res["n_users"] == 0
+    assert np.isnan(res["stat"]) and np.isnan(res["p"])
+
+
+HOLM_WITH_NAN = [0.01, np.nan, 0.02]
+HOLM_WITH_NAN_EXPECTED = [0.02, np.nan, 0.02]  # m = 2 finite p-values: 0.01·2, max(0.02, 0.02·1)
+
+
+def test_holm_ignores_nan_pvalues():
+    """
+    Given p-values with a NaN (a comparison without shared users)
+    When holm
+    Then the NaN stays NaN and the family size m counts only the finite p-values (C4).
+    """
+    # Act
+    adjusted = holm(HOLM_WITH_NAN)
+
+    # Assert
+    np.testing.assert_allclose(adjusted, HOLM_WITH_NAN_EXPECTED)

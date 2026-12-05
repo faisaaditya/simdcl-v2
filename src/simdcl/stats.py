@@ -22,13 +22,16 @@ WILCOXON_COLUMNS = ["family", "dataset", "comparison", "stat", "p", "p_holm", "n
 def paired_wilcoxon(base: pd.Series, other: pd.Series) -> dict:
     """D8: paired test of base − other over users present in both (inner join on user_idx).
 
-    zero_method="pratt" (zeros ranked, then dropped), two-sided. All diffs zero → stat 0, p 1,
-    rank_biserial 0 without calling scipy.
+    zero_method="pratt" (zeros ranked, then dropped), two-sided. No shared user → stat, p and
+    rank_biserial NaN (no data, code review C4). All diffs zero → stat 0, p 1, rank_biserial 0
+    without calling scipy.
     """
     base, other = base.align(other, join="inner")
     diff = (base - other).to_numpy(dtype=float)
     nonzero = diff[diff != 0]
-    if len(nonzero) == 0:
+    if len(diff) == 0:
+        stat, p, r = float("nan"), float("nan"), float("nan")
+    elif len(nonzero) == 0:
         stat, p, r = 0.0, 1.0, 0.0
     else:
         res = sps.wilcoxon(diff, zero_method="pratt", alternative="two-sided")
@@ -52,13 +55,14 @@ def _rank_biserial(nonzero: np.ndarray) -> float:
 
 
 def holm(pvals) -> np.ndarray:
-    """Holm–Bonferroni step-down adjusted p-values (monotone, capped at 1), in input order."""
+    """Holm–Bonferroni step-down adjusted p-values (monotone, capped at 1), in input order. NaN
+    p-values (no shared users) stay NaN and are not counted in the family size m (C4)."""
     p = np.asarray(pvals, dtype=float)
-    m = len(p)
-    order = np.argsort(p)
-    adjusted_sorted = np.minimum(1.0, np.maximum.accumulate((m - np.arange(m)) * p[order]))
-    adjusted = np.empty(m)
-    adjusted[order] = adjusted_sorted
+    adjusted = np.full(len(p), np.nan)
+    finite = np.flatnonzero(np.isfinite(p))
+    m = len(finite)
+    order = finite[np.argsort(p[finite])]
+    adjusted[order] = np.minimum(1.0, np.maximum.accumulate((m - np.arange(m)) * p[order]))
     return adjusted
 
 

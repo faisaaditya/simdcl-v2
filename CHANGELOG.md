@@ -26,7 +26,7 @@ entry states the decision it relies on.
 - **GPU smoke runs** of the four variants (2 epochs, ml-1m, seed 42, tag `smoke`): finite loss,
   no OOM, 0–3 GradScaler-skipped steps per epoch, peak memory 91–171 MiB; numbers in
   `docs/ENVIRONMENT.md`. No config default changed.
-- Tests: 259 passed on CPU; `pytest --cov=src` total 98%.
+- Tests: 276 passed on CPU after the code review fixes below; `pytest --cov=src` total 98%.
 - **T11 result (`loader_workers`, `docs/ENVIRONMENT.md`):** dualview_full ml-1m 2-epoch smoke,
   mean epoch_time 209.6 s (0 workers), 194.2 s (2, **−7.4%**), 218.0 s (4, +4.0%); below the 15%
   threshold, so the default stays 0 and no `defaults` block is added to `configs/experiments.json`.
@@ -174,7 +174,8 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   - `wilcoxon.csv`: `dualview_full` (no tag) vs every other (variant, tag) of the same dataset,
     on per-user NDCG@10 averaged over seeds (users inner-joined), `scipy.stats.wilcoxon` with
     `zero_method="pratt"`, two-sided; columns `family, dataset, comparison, stat, p, p_holm,
-    n_users, n_nonzero, median_diff, mean_diff, rank_biserial, frac_pos, frac_neg, frac_zero`.
+    n_users, n_nonzero, median_diff, mean_diff, rank_biserial, frac_pos, frac_neg, frac_zero,
+    n_seeds_base, n_seeds_other` (the last two added by the code review fix below).
     `rank_biserial` uses the ranks of |diff| over the nonzero diffs only, while p uses pratt
     ranks. All diffs zero → `stat = 0, p = 1, r = 0`.
   - **Holm–Bonferroni per family = (dataset, tier of the comparison run)**, e.g. `ml-1m/1`,
@@ -207,8 +208,8 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   `env.json` (python, platform, WSL flag, torch, CUDA, cuDNN, GPU, driver via `nvidia-smi`,
   `"unknown"` if unavailable), `git.json` (commit, dirty), `metrics.csv`, `test.json`,
   `per_user_test.csv`, `best.pt` and `train.log` (stdout teed to the file and the console), plus
-  one row in `results/runs.csv` (`dataset, variant, tag, seed, mode, best_epoch, test_hr@5/10/20,
-  test_ndcg@5/10/20, n_params, total_time_s, commit`; `best_epoch` = `saved_epoch`). This closes
+  one row in `results/runs.csv` (`dataset, variant, tag, seed, mode, best_epoch, test_hr5, test_hr10,
+  test_hr20, test_ndcg5, test_ndcg10, test_ndcg20, n_params, total_time_s, commit`; `best_epoch` = `saved_epoch`). This closes
   the rule 5 gap noted in `docs/ENVIRONMENT.md` (phase A runs did not record the commit hash).
   - Config = `configs/base.json` → variant preset from `configs/experiments.json` →
     `--overrides` → seed, validated once on the result. `configs/experiments.json` holds the
@@ -254,9 +255,7 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   n(full) = n(trm_only) + n(gnn_only) − n(item_emb) + n(combine). `forward` returns
   `(seq_repr, trm_out or None, gnn_out or None)`; with one branch `seq_repr` is that branch's
   output (no `combine` layer). `forward_trm`/`encode_trm_from_emb` and `forward_gnn` raise
-  `RuntimeError("variant <v> has no TRM/GNN branch")` when the branch is absent. The trainer
-  does not skip the CL terms of absent branches yet (next phase B commit), so only
-  `dualview_full` trains end to end at this commit.
+  `RuntimeError("variant <v> has no TRM/GNN branch")` when the branch is absent.
   - **Naming caveat:** `trm_only` is **not** canonical SASRec: no causal mask, and the
     cross-entropy loss is applied at the last position only. `simdcl_single` is the same model
     as `trm_only` plus the TRM contrastive term.
@@ -268,7 +267,7 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 - **Phase B config fields** (`SPEC-PHASE-B.md` §2/§5, phase B PLAN D1–D3), both in
   `configs/base.json`; the defaults reproduce phase A exactly (golden test unchanged):
   - `variant` ∈ `dualview_full` (default), `trm_only`, `gnn_only`, `simdcl_single`. The field
-    is validated now; the model and trainer use it from the following phase B commits.
+    is validated in `Config` and used by the model and the trainer.
   - `cl_schedule` ∈ `decay` (default, the B5-fixed `base·(1+cos(πx))/2`) and `legacy_rise`
     (the notebook's `base·(1−cos(πx))/2`, rising to `base` at the last epoch; cell 13), to
     measure the B5 effect in phase C. The warm-up is the same for both.
@@ -293,6 +292,31 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   so a repeat target (common in LFM1b) can never be hit. `false` blocks nothing extra and is
   meant for reporting LFM1b in phase C. PAD (index 0) stays blocked in both modes through
   `model.rec_logits`. Default results are unchanged.
+
+### Fixed — phase B code review (2026-12-05)
+
+- **Wilcoxon over shared seeds only** (`stats.wilcoxon_table`): each comparison now averages
+  per-user NDCG@10 over the seeds present in **both** runs; before, an interrupted tier could
+  pair a 3-seed mean with a 1-seed one. `wilcoxon.csv` gains `n_seeds_base` and `n_seeds_other`
+  (seeds each run has), so a mismatch is visible.
+- **No shared users → NaN** (`stats.paired_wilcoxon`): `stat`, `p` and `rank_biserial` are NaN
+  instead of `p = 1` ("no data" is not "no difference"); `holm` leaves NaN p-values as NaN and
+  counts only finite p-values in the family size m.
+- **`test.json` is written last** (`train._write_test_outputs`): it marks a finished run, so a
+  kill between the writes no longer leaves a "finished" run without `per_user_test.csv`;
+  `stats.collect` also skips run dirs without `per_user_test.csv` instead of crashing.
+- **`train.log` gets stderr and the crash traceback** (`experiment.run_one`): stderr is teed
+  like stdout, and an exception's traceback is written to the log (the console still gets it
+  from the caller).
+- **`profile_epoch` rejects `loader_workers > 0`** with a `ValueError`: it times the in-step
+  graph path only and used to profile that path silently for any config.
+- **G8 compares the whole `Config`, on purpose** (`experiment.run_one`), including speed-only
+  fields such as `loader_workers`: an existing run dir with any other setting is refused; use a
+  new `--tag` when a setting changes.
+- Tests added for code review findings: shared-user pairing (T1), the exact `batch_size`
+  boundary of the T-6 guard (T2), early stopping end to end with `saved_epoch` (T3), a crash
+  inside `run_one` (T7), and a SIGALRM guard so a forked-worker deadlock fails the
+  `loader_workers=2` test instead of hanging the suite (T9).
 
 ### Fixed
 

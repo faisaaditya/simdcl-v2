@@ -70,6 +70,12 @@ Notes:
 | eval_val (one full-sort validation pass) | 1.964 | — |
 | total | 20.852 | — |
 
+Reading the shares: every segment boundary calls `torch.cuda.synchronize()`, so the profiler
+serializes CPU and GPU work and the shares are of that serialized time (94 ms per step here),
+not of a real step (≈ 54 ms: 209.6 s mean epoch_time minus ~2 s validation over ≈ 3,836 batches
+of 256). In a real run graph building and data loading partly overlap with GPU work, which is
+why moving them to DataLoader workers saved 7.4% and not the ≈ 27% upper bound (T11 below).
+
 Decision (D14, developer): `forward` is ≥ 30% (by 0.3 points) but is model compute, not overhead,
 so it is not optimized. T11 instead targets data_loading + graph (≈ 36% of the step, CPU work
 that can overlap with the GPU): graph building in the DataLoader `collate_fn` with
@@ -97,8 +103,8 @@ Notes:
 - These are 2-epoch smoke numbers, not results: no comparison between variants is drawn from
   them, and no config default was changed because of them (SPEC §8).
 - `dualview_full` matches the phase A smoke run closely (test HR@10 0.2023 vs 0.2022;
-  `deterministic` is false, so bitwise equality is not expected). Its epoch is ~15% faster
-  than phase A (206–214 s vs 226–242 s); not attributed to a cause (one run each).
+  `deterministic` is false, so bitwise equality is not expected). Its epoch is ~10% faster
+  than phase A (mean 210.5 s vs 234.0 s); not attributed to a cause (one run each).
 
 ### `loader_workers` measurement (phase B T11) — ml-1m, `dualview_full`, 2 epochs, seed 42, GPU (2026-12-05)
 

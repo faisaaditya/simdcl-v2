@@ -110,6 +110,29 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Added
 
+- **Experiment runner** `scripts/run_experiment.py` (thin CLI) over `src/simdcl/experiment.py`
+  (`SPEC-PHASE-B.md` §2, phase B PLAN D5, D10, D11, D13). One run = (dataset, variant, seed,
+  tag, overrides) → `results/<dataset>/<variant>[__<tag>]/seed<k>/` with `config.json`,
+  `env.json` (python, platform, WSL flag, torch, CUDA, cuDNN, GPU, driver via `nvidia-smi`,
+  `"unknown"` if unavailable), `git.json` (commit, dirty), `metrics.csv`, `test.json`,
+  `per_user_test.csv`, `best.pt` and `train.log` (stdout teed to the file and the console), plus
+  one row in `results/runs.csv` (`dataset, variant, tag, seed, mode, best_epoch, test_hr@5/10/20,
+  test_ndcg@5/10/20, n_params, total_time_s, commit`; `best_epoch` = `saved_epoch`). This closes
+  the rule 5 gap noted in `docs/ENVIRONMENT.md` (phase A runs did not record the commit hash).
+  - Config = `configs/base.json` → variant preset from `configs/experiments.json` →
+    `--overrides` → seed, validated once on the result. `configs/experiments.json` holds the
+    dataset paths (resolved against the repo root, never the CWD) and the four presets.
+  - Refuses to run on a dirty working tree unless `--allow-dirty` (recorded in `git.json`).
+  - Resume: a run with `test.json` is skipped; an existing run dir whose `config.json` differs
+    from the requested config is refused (`RuntimeError`, "use --tag"), so ad-hoc overrides can
+    never be mistaken for a Tier result; an interrupted run (no `test.json`) is renamed to
+    `seed<k>.incomplete-<timestamp>` and restarted. Nothing is deleted, and every path is
+    checked to resolve inside `results/` (symlinks included).
+  - `mode = "eval_only"` re-evaluates the finished no-tag run of the same dataset/variant/seed
+    with `evaluate_checkpoint`, using that run's `config.json` plus the spec's overrides (D13);
+    `ValueError` if the source run has no `test.json`. `--tier`/`--dry-run` are parsed but not
+    implemented yet (next phase B commit).
+
 - **Eval-only re-evaluation** `train.evaluate_checkpoint(cfg, data_path, ckpt, out_dir,
   device)` (phase B PLAN D13): loads a saved `best.pt` and evaluates the test split with
   `cfg`, for the Tier 3 `exclude_seen_false` runs on LFM1b. Writes `config.json`, `test.json`

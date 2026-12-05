@@ -288,9 +288,19 @@ def test_evaluate_checkpoint_matches_manual(inter_file, tiny_cfg, tmp_path):
 
 
 def test_evaluate_checkpoint_missing_file_raises(inter_file, tiny_cfg, tmp_path):
+    """
+    Given a nonexistent checkpoint path
+    When evaluate_checkpoint
+    Then FileNotFoundError is raised and out_dir is not created — a failed eval-only run must
+    not leave a config.json that looks like a started run (added after T6a review).
+    """
+    # Arrange
+    out = tmp_path / "eval"
+
     # Act / Assert
     with pytest.raises(FileNotFoundError):
-        evaluate_checkpoint(tiny_cfg, inter_file, tmp_path / "missing.pt", tmp_path / "eval", CPU)
+        evaluate_checkpoint(tiny_cfg, inter_file, tmp_path / "missing.pt", out, CPU)
+    assert not out.exists()
 
 
 SAVED_EPOCH_RUN_EPOCHS = 3

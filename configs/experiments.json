@@ -1,0 +1,13 @@
+{
+  "datasets": {
+    "steam": "datasets/steam.inter",
+    "lfm1b-tracks": "datasets/lfm1b-tracks.inter",
+    "ml-1m": "datasets/ml-1m.inter"
+  },
+  "variants": {
+    "dualview_full": {},
+    "trm_only": {"cl_weight": 0, "lambda_gnn": 0},
+    "gnn_only": {"cl_weight": 0, "lambda_trm": 0},
+    "simdcl_single": {"lambda_trm": 1.0, "lambda_gnn": 0}
+  }
+}

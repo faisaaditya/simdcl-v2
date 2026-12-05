@@ -86,6 +86,31 @@ def test_many_zeros_pratt_and_n_nonzero():
     assert res["frac_pos"] + res["frac_neg"] + res["frac_zero"] == pytest.approx(1.0)
 
 
+BASE_USERS = range(0, 10)
+OTHER_USERS = range(5, 15)
+SHARED_USERS = 5  # users 5..9
+
+
+def test_wilcoxon_pairs_only_shared_users():
+    """
+    Given base with users 0–9 and other with users 5–14 (a user missing from one run's test set)
+    When paired_wilcoxon
+    Then only the 5 shared users are paired (inner join, D8) and p is finite — an outer join would
+    pair users with NaN and change n_users and p (code review finding T1).
+    """
+    # Arrange
+    rng = np.random.default_rng(DIFF_SEED)
+    base = pd.Series(rng.uniform(0.3, 0.6, len(BASE_USERS)), index=pd.Index(BASE_USERS, name="user_idx"))
+    other = pd.Series(rng.uniform(0.0, 0.3, len(OTHER_USERS)), index=pd.Index(OTHER_USERS, name="user_idx"))
+
+    # Act
+    res = paired_wilcoxon(base, other)
+
+    # Assert
+    assert res["n_users"] == SHARED_USERS
+    assert np.isfinite(res["p"])
+
+
 HOLM_P = [0.01, 0.04, 0.03]
 HOLM_EXPECTED = [0.03, 0.06, 0.06]  # sorted 0.01·3, max(0.03, 0.03·2), max(0.06, 0.04·1)
 

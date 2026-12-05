@@ -157,3 +157,19 @@ def test_goaa_check_run_loads_checkpoint(tiny_cfg, inter_file, tmp_path):
     # Assert
     assert math.isfinite(fresh["off"]["grad_norm"]) and math.isfinite(trained["off"]["grad_norm"])
     assert trained["off"]["grad_norm"] != fresh["off"]["grad_norm"]
+
+
+WORKERS = 2
+
+
+def test_profile_epoch_rejects_loader_workers(tiny_cfg, inter_file):
+    """
+    Given a config with loader_workers = 2
+    When profile_epoch
+    Then ValueError naming loader_workers — the profiler times the in-step graph path
+    (workers = 0) only, and must not silently profile another path than the config describes
+    (code review finding Q1).
+    """
+    # Act / Assert
+    with pytest.raises(ValueError, match="loader_workers"):
+        profile_epoch(tiny_cfg.with_overrides(loader_workers=WORKERS), inter_file, CPU, n_batches=N_BATCHES)

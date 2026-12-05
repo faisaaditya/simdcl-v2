@@ -55,8 +55,14 @@ def profile_epoch(cfg: Config, data_path, device: torch.device, n_batches: int) 
     validation belong to eval_val); forward = step start to scaler.scale() minus graph, augment
     and goaa; backward_optimizer = scaler.scale() to the end of train_step; eval_val = one full-sort
     validation pass; total = wall time from the first batch to the end of eval_val.
-    torch.cuda.synchronize() at every boundary on CUDA.
+    torch.cuda.synchronize() at every boundary on CUDA, so the shares are of serialized time
+    (the real step is shorter; see docs/ENVIRONMENT.md → Profiling). Only loader_workers = 0
+    (graph built in the step) is profiled; other values raise ValueError (code review Q1).
     """
+    if cfg.loader_workers:
+        raise ValueError(f"profile_epoch times loader_workers=0 only (the in-step graph path); "
+                         f"got loader_workers={cfg.loader_workers}")
+
     def clock():
         if device.type == "cuda":
             torch.cuda.synchronize(device)

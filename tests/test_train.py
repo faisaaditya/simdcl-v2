@@ -1,12 +1,18 @@
 """CL weight schedule cl_lambda (B5), early stopping (notebook cell 13), Trainer CL branch
 selection (phase B PLAN D4)."""
 
+import json
+
+import pandas as pd
 import pytest
 import torch
 
 import simdcl.train
+from simdcl.config import Config
+from simdcl.data import leave_last_2_split, load_interactions
+from simdcl.evaluate import evaluate_fullsort
 from simdcl.models import SimDCLDualView
-from simdcl.train import EarlyStopping, Trainer, cl_lambda
+from simdcl.train import EarlyStopping, Trainer, cl_lambda, evaluate_checkpoint, run_training
 
 TOTAL = 30
 WARMUP = 2
@@ -240,3 +246,86 @@ def test_simdcl_single_trains_trm_cl_only(tiny_cfg, call_counts):
     assert call_counts["goaa"] == ONE_CALL
     assert out["cl_trm"] > 0.0
     assert out["cl_gnn"] == 0.0
+
+
+EVAL_ONLY_FILES = ("config.json", "test.json", "per_user_test.csv")
+
+
+def _load_model(cfg, inter_file, ckpt):
+    df = load_interactions(inter_file)
+    model = SimDCLDualView(n_items=int(df["item_idx"].max() + 1), cfg=cfg)
+    model.load_state_dict(torch.load(ckpt, map_location=CPU, weights_only=True))
+    return model, leave_last_2_split(df)
+
+
+def test_evaluate_checkpoint_matches_manual(inter_file, tiny_cfg, tmp_path):
+    """
+    Given the best.pt of a 1-epoch CPU run and its config with exclude_seen=False
+    When evaluate_checkpoint
+    Then test.json HR/NDCG equal evaluate_fullsort on the same loaded model and data, n_params
+    equals the source run's, there is no saved_epoch (nothing was trained), and config.json
+    records exclude_seen=False — Tier 3 re-evaluates Tier 1 checkpoints without retraining (D13).
+    """
+    # Arrange
+    src, out = tmp_path / "src", tmp_path / "eval"
+    run_training(tiny_cfg.with_overrides(epochs=1), inter_file, src, CPU)
+    cfg = Config.from_json(src / "config.json").with_overrides(exclude_seen=False)
+    model, (train_df, val_df, test_df) = _load_model(cfg, inter_file, src / "best.pt")
+    history = pd.concat([train_df, val_df, test_df]).reset_index(drop=True)
+    expected = evaluate_fullsort(model, test_df, history, cfg, CPU)
+
+    # Act
+    evaluate_checkpoint(cfg, inter_file, src / "best.pt", out, CPU)
+
+    # Assert
+    assert all((out / name).is_file() for name in EVAL_ONLY_FILES)
+    test = json.loads((out / "test.json").read_text())
+    assert test["hr"] == {str(k): v for k, v in expected.hr.items()}
+    assert test["ndcg"] == {str(k): v for k, v in expected.ndcg.items()}
+    assert test["n_params"] == json.loads((src / "test.json").read_text())["n_params"]
+    assert "saved_epoch" not in test
+    assert json.loads((out / "config.json").read_text())["exclude_seen"] is False
+
+
+def test_evaluate_checkpoint_missing_file_raises(inter_file, tiny_cfg, tmp_path):
+    # Act / Assert
+    with pytest.raises(FileNotFoundError):
+        evaluate_checkpoint(tiny_cfg, inter_file, tmp_path / "missing.pt", tmp_path / "eval", CPU)
+
+
+SAVED_EPOCH_RUN_EPOCHS = 3
+SAVE_MIN_IMPROVEMENT = 1e-8  # run_training saves only on a strict improvement of val HR@10
+
+
+def _last_saved_epoch(metrics):
+    best, saved = -1.0, None
+    for row in metrics.itertuples():
+        if row.val_hr10 > best + SAVE_MIN_IMPROVEMENT:
+            best, saved = row.val_hr10, row.epoch
+    return saved
+
+
+def test_saved_epoch_matches_checkpoint(inter_file, tiny_cfg, tmp_path):
+    """
+    Given a 3-epoch CPU run
+    When test.json is read
+    Then saved_epoch is the epoch of the last torch.save (last strict val HR@10 improvement) and
+    evaluating best.pt on val reproduces that epoch's val metrics — the runner reports it as
+    best_epoch, which can differ from the argmax of val_hr10 when early stopping breaks before
+    saving (F9).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(epochs=SAVED_EPOCH_RUN_EPOCHS)
+    out = tmp_path / "run"
+
+    # Act
+    run_training(cfg, inter_file, out, CPU)
+
+    # Assert
+    metrics = pd.read_csv(out / "metrics.csv")
+    saved_epoch = json.loads((out / "test.json").read_text())["saved_epoch"]
+    assert saved_epoch == _last_saved_epoch(metrics)
+    model, (train_df, val_df, _) = _load_model(cfg, inter_file, out / "best.pt")
+    val = evaluate_fullsort(model, val_df, pd.concat([train_df, val_df]).reset_index(drop=True), cfg, CPU)
+    row = metrics.set_index("epoch").loc[saved_epoch]
+    assert all(val.hr[k] == row[f"val_hr{k}"] and val.ndcg[k] == row[f"val_ndcg{k}"] for k in cfg.topks)

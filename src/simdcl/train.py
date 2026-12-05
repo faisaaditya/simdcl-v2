@@ -192,22 +192,29 @@ def _lr_lambda(cfg: Config):
     return fn
 
 
+def _prepare(cfg: Config, data_path: Path, device: torch.device):
+    """Load and split the data -> (train_df, val_df, test_df, n_items). Shared by run_training
+    and evaluate_checkpoint, so both see the same splits and n_items."""
+    df = load_interactions(data_path)
+    train_df, val_df, test_df = leave_last_2_split(df)
+    return train_df, val_df, test_df, int(df["item_idx"].max() + 1)
+
+
 def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.device) -> EvalResult:
     """= run_paper_training_q1 (cell 16). Writes config.json, metrics.csv, best.pt, test.json,
-    per_user_test.csv to out_dir. The test split is evaluated once (S7)."""
+    per_user_test.csv to out_dir. The test split is evaluated once (S7). test.json has
+    saved_epoch, the epoch of the checkpoint in best.pt (F9)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     set_seed(cfg.seed, cfg.deterministic, cfg.allow_tf32, cfg.cudnn_benchmark)
     cfg.to_json(out_dir / "config.json")
 
-    df = load_interactions(data_path)
-    train_df, val_df, test_df = leave_last_2_split(df)
+    train_df, val_df, test_df, n_items = _prepare(cfg, data_path, device)
     train_ds = SeqDataset(train_df, cfg.seq_len)
     if len(train_ds) < cfg.batch_size:  # T-6: checked before make_loader (0 samples fails inside it)
         raise ValueError(f"empty training loader: {len(train_ds)} samples < "
                          f"batch_size {cfg.batch_size} (drop_last=True)")
     train_loader = make_loader(train_ds, cfg.batch_size, device)
-    n_items = int(df["item_idx"].max() + 1)
 
     model = SimDCLDualView(n_items=n_items, cfg=cfg).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.wd)
@@ -219,6 +226,7 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
     val_history = pd.concat([train_df, val_df]).reset_index(drop=True)
     best_path = out_dir / "best.pt"
     best_hr = -1.0
+    saved_epoch = None  # epoch of the last torch.save to best.pt (F9)
     history = []
 
     for epoch in range(1, cfg.epochs + 1):
@@ -272,14 +280,45 @@ def run_training(cfg: Config, data_path: Path, out_dir: Path, device: torch.devi
         if score > best_hr + 1e-8:
             best_hr = score
             torch.save(model.state_dict(), best_path)
+            saved_epoch = epoch
 
     model.load_state_dict(torch.load(best_path, map_location=device, weights_only=True))
     full_history = pd.concat([train_df, val_df, test_df]).reset_index(drop=True)
     test = evaluate_fullsort(model, test_df, full_history, cfg, device)
-    n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)  # phase B D10
+    _write_test_outputs(out_dir, test, model, saved_epoch=saved_epoch)
+    return test
+
+
+def _write_test_outputs(out_dir: Path, test: EvalResult, model, **extra) -> None:
+    """test.json (hr, ndcg, n_params = trainable parameters (phase B D10), extra keys) and
+    per_user_test.csv."""
+    n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     (out_dir / "test.json").write_text(json.dumps(
         {"hr": {str(k): v for k, v in test.hr.items()},
          "ndcg": {str(k): v for k, v in test.ndcg.items()},
-         "n_params": n_params}, indent=2) + "\n")
+         "n_params": n_params, **extra}, indent=2) + "\n")
     test.per_user.to_csv(out_dir / "per_user_test.csv", index=False)
+
+
+def evaluate_checkpoint(cfg: Config, data_path: Path, ckpt: Path, out_dir: Path,
+                        device: torch.device) -> EvalResult:
+    """D13: re-evaluate a saved best.pt on test with cfg (e.g. exclude_seen=False).
+
+    The checkpoint was selected on val with the training run's cfg, so this is not the same as
+    training with cfg. The caller passes the source run's config.json plus overrides, so the
+    model shape matches the checkpoint. Writes config.json, test.json (hr, ndcg, n_params; no
+    saved_epoch) and per_user_test.csv to out_dir.
+    """
+    ckpt, out_dir = Path(ckpt), Path(out_dir)
+    if not ckpt.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {ckpt}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    set_seed(cfg.seed, cfg.deterministic, cfg.allow_tf32, cfg.cudnn_benchmark)  # same backend flags as training
+    cfg.to_json(out_dir / "config.json")
+    train_df, val_df, test_df, n_items = _prepare(cfg, data_path, device)
+    model = SimDCLDualView(n_items=n_items, cfg=cfg).to(device)
+    model.load_state_dict(torch.load(ckpt, map_location=device, weights_only=True))
+    full_history = pd.concat([train_df, val_df, test_df]).reset_index(drop=True)
+    test = evaluate_fullsort(model, test_df, full_history, cfg, device)
+    _write_test_outputs(out_dir, test, model)
     return test

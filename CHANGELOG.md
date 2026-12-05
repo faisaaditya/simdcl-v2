@@ -110,6 +110,22 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Added
 
+- **Eval-only re-evaluation** `train.evaluate_checkpoint(cfg, data_path, ckpt, out_dir,
+  device)` (phase B PLAN D13): loads a saved `best.pt` and evaluates the test split with
+  `cfg`, for the Tier 3 `exclude_seen_false` runs on LFM1b. Writes `config.json`, `test.json`
+  (`hr`, `ndcg`, `n_params`; no `saved_epoch`, since nothing is trained) and
+  `per_user_test.csv`; a missing checkpoint raises `FileNotFoundError` before anything is
+  written. **Caveat:** the checkpoint was selected on val with the training run's config
+  (`exclude_seen=true`), so this is **not** equivalent to a full training run with
+  `exclude_seen=false`. The caller passes the source run's `config.json` plus overrides, so
+  the model shape matches the checkpoint. Data loading and splitting moved into a shared
+  `_prepare` helper (no behavior change; golden test unchanged).
+- `test.json` gets `saved_epoch`: the epoch of the last `torch.save` to `best.pt` (last strict
+  val HR@10 improvement, by more than 1e-8). It can differ from the argmax of `val_hr10` in
+  `metrics.csv`: `EarlyStopping` counts an improvement smaller than its `min_delta` (1e-4) as
+  no improvement, and if that exhausts the patience, the loop breaks before the save step of
+  that epoch, so the best-scoring epoch is logged but not saved.
+
 - **Per-epoch AMP/gradient metrics and parameter count** (`SPEC-PHASE-B.md` §2, PLAN D10).
   `metrics.csv` gets `scaler_skipped_steps` (optimizer steps skipped by `GradScaler` because
   of inf/NaN gradients, detected as a lower scale after `update()`; always 0 on CPU, where the

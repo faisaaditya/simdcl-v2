@@ -110,6 +110,30 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Added
 
+- **Summary script** `scripts/summarize.py` over `src/simdcl/stats.py` (`SPEC-PHASE-B.md` §3,
+  phase B PLAN D8, D9, D12). Reads every finished run `results/<dataset>/<variant>[__<tag>]/seed<k>/`
+  (other layouts — phase A `results/smoke/`, `profile/`, `summary/`, `*.incomplete-*` — are
+  ignored) and writes `results/summary/`:
+  - `metrics_mean_std.csv`: per (dataset, variant, tag) mean and std (ddof = 1) of every test
+    HR/NDCG@k, and `n_seeds`;
+  - `wilcoxon.csv`: `dualview_full` (no tag) vs every other (variant, tag) of the same dataset,
+    on per-user NDCG@10 averaged over seeds (users inner-joined), `scipy.stats.wilcoxon` with
+    `zero_method="pratt"`, two-sided; columns `family, dataset, comparison, stat, p, p_holm,
+    n_users, n_nonzero, median_diff, mean_diff, rank_biserial, frac_pos, frac_neg, frac_zero`.
+    `rank_biserial` uses the ranks of |diff| over the nonzero diffs only, while p uses pratt
+    ranks. All diffs zero → `stat = 0, p = 1, r = 0`.
+  - **Holm–Bonferroni per family = (dataset, tier of the comparison run)**, e.g. `ml-1m/1`,
+    `ml-1m/2a` (tier from `configs/experiments.json` via `(variant, tag)`; runs in no tier →
+    `<dataset>/untiered`). This **amends SPEC §3** ("per dataset"; the SPEC text is updated in
+    a later phase B commit): Tier 1 p-values do not change when later tiers finish.
+  - **Eval-only runs** (`exclude_seen_false`) are excluded from the Wilcoxon table (same
+    checkpoint, different evaluation protocol) but appear in the mean ± std table.
+  - `thesis_vs_v2.csv`: long format with `origin ∈ {thesis, v2}`; thesis rows from
+    `data/thesis_results.csv` as-is (`thesis_*` names, notes kept), v2 rows named `variant` or
+    `variant__tag`. Thesis models are never mapped to v2 variants.
+  - Runs tagged `smoke` are excluded unless `--include-tags smoke`. An empty results directory
+    gives empty tables (and the thesis rows) instead of an error. No PNG, nothing under `docs/`.
+
 - **Experiment tiers** in `configs/experiments.json` (`SPEC-PHASE-B.md` §6 as amended, phase
   B PLAN D6, D7, D13), each with a `priority`; seeds 42/43/44, datasets steam, lfm1b-tracks,
   ml-1m: Tier `1` = the four variants (36 runs); `2a` = `no_cl`, `no_adaptive_phi`,

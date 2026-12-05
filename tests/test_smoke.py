@@ -108,6 +108,31 @@ def test_empty_loader_raises(tiny_cfg, tmp_path, n_interactions):
     assert not (out_dir / "best.pt").exists()
 
 
+EXACT_BATCH_USERS = 3
+EXACT_BATCH_INTERACTIONS = 6  # -> 9 train samples
+EXACT_BATCH_SIZE = 9
+
+
+def test_loader_with_exactly_batch_size_samples_trains(tiny_cfg, tmp_path):
+    """
+    Given 9 train samples and batch_size 9 (one full batch, drop_last=True)
+    When run_training
+    Then it trains (metrics.csv has one row per epoch, best.pt exists) — the T-6 guard rejects
+    only fewer samples than batch_size (code review finding T2: the boundary).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(batch_size=EXACT_BATCH_SIZE)
+    inter = _write_inter(tmp_path / "exact.inter", EXACT_BATCH_USERS, EXACT_BATCH_INTERACTIONS)
+    out_dir = tmp_path / "run"
+
+    # Act
+    run_training(cfg, inter, out_dir, CPU)
+
+    # Assert
+    assert len(pd.read_csv(out_dir / "metrics.csv")) == cfg.epochs
+    assert (out_dir / "best.pt").is_file()
+
+
 SCHEDULE_EPOCHS = 2
 NO_CL_WARMUP = 0  # epoch 2 is after warm-up, where decay and legacy_rise differ
 

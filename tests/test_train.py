@@ -342,6 +342,30 @@ def test_saved_epoch_matches_checkpoint(inter_file, tiny_cfg, tmp_path):
     assert all(val.hr[k] == row[f"val_hr{k}"] and val.ndcg[k] == row[f"val_ndcg{k}"] for k in cfg.topks)
 
 
+EARLY_STOP_MAX_EPOCHS = 20
+EARLY_STOP_PATIENCE = 1
+
+
+def test_early_stopped_run_reports_saved_epoch(inter_file, tiny_cfg, tmp_path):
+    """
+    Given patience 1 and up to 20 epochs on the tiny data
+    When run_training stops early
+    Then metrics.csv ends before the epoch limit and test.json's saved_epoch is the epoch of the
+    last torch.save, not the last epoch run (F9; code review finding T3: early stopping end to end).
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(epochs=EARLY_STOP_MAX_EPOCHS, patience=EARLY_STOP_PATIENCE)
+    out = tmp_path / "run"
+
+    # Act
+    run_training(cfg, inter_file, out, CPU)
+
+    # Assert
+    metrics = pd.read_csv(out / "metrics.csv")
+    assert len(metrics) < EARLY_STOP_MAX_EPOCHS  # setup check: early stopping fired
+    assert json.loads((out / "test.json").read_text())["saved_epoch"] == _last_saved_epoch(metrics)
+
+
 TIMING_COLUMNS = ["epoch_time", "max_mem_alloc"]  # wall clock / CUDA only: not compared
 WORKERS = 2
 

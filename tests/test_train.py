@@ -1,7 +1,9 @@
 """CL weight schedule cl_lambda (B5), early stopping (notebook cell 13), Trainer CL branch
 selection (phase B PLAN D4)."""
 
+import contextlib
 import json
+import signal
 
 import pandas as pd
 import pytest
@@ -368,6 +370,24 @@ def test_early_stopped_run_reports_saved_epoch(inter_file, tiny_cfg, tmp_path):
 
 TIMING_COLUMNS = ["epoch_time", "max_mem_alloc"]  # wall clock / CUDA only: not compared
 WORKERS = 2
+FORK_HANG_TIMEOUT_S = 120  # the 0-vs-2 workers test takes a few seconds on CPU
+
+
+@contextlib.contextmanager
+def _fail_if_hung(seconds):
+    """Raise TimeoutError instead of hanging the whole suite (code review T9): DataLoader workers
+    are forked from the multi-threaded pytest process, which Python warns may deadlock. The
+    DataLoader polls its queue with a timeout, so the SIGALRM handler gets to run."""
+    def on_alarm(signum, frame):
+        raise TimeoutError(f"no progress after {seconds} s: possible fork deadlock in DataLoader workers")
+
+    previous = signal.signal(signal.SIGALRM, on_alarm)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def test_optimized_matches_reference_validation_metrics(tiny_cfg, inter_file, tmp_path, monkeypatch):
@@ -392,8 +412,9 @@ def test_optimized_matches_reference_validation_metrics(tiny_cfg, inter_file, tm
     # Act
     run_training(tiny_cfg, inter_file, tmp_path / "w0", torch.device("cpu"))
     calls_reference, calls["n"] = calls["n"], 0
-    run_training(tiny_cfg.with_overrides(loader_workers=WORKERS), inter_file, tmp_path / "w2",
-                 torch.device("cpu"))
+    with _fail_if_hung(FORK_HANG_TIMEOUT_S):
+        run_training(tiny_cfg.with_overrides(loader_workers=WORKERS), inter_file, tmp_path / "w2",
+                     torch.device("cpu"))
 
     # Assert
     reference = pd.read_csv(tmp_path / "w0" / "metrics.csv").drop(columns=TIMING_COLUMNS)

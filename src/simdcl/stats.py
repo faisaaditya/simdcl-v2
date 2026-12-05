@@ -15,7 +15,8 @@ from scipy import stats as sps
 BASE_VARIANT = "dualview_full"
 WILCOXON_METRIC = "ndcg@10"
 WILCOXON_COLUMNS = ["family", "dataset", "comparison", "stat", "p", "p_holm", "n_users", "n_nonzero",
-                    "median_diff", "mean_diff", "rank_biserial", "frac_pos", "frac_neg", "frac_zero"]
+                    "median_diff", "mean_diff", "rank_biserial", "frac_pos", "frac_neg", "frac_zero",
+                    "n_seeds_base", "n_seeds_other"]
 
 
 def paired_wilcoxon(base: pd.Series, other: pd.Series) -> dict:
@@ -72,29 +73,39 @@ def _run_name(variant: str, tag: str) -> str:
 
 
 def wilcoxon_table(per_user: pd.DataFrame, exp: dict) -> pd.DataFrame:
-    """D8: per dataset, dualview_full (no tag) vs every other (variant, tag) on per-user NDCG@10
-    averaged over seeds; Holm per family (dataset, tier of the comparison run); runs in no tier
-    get family <dataset>/untiered; eval-only runs are excluded."""
+    """D8: per dataset, dualview_full (no tag) vs every other (variant, tag) on per-user NDCG@10;
+    Holm per family (dataset, tier of the comparison run); runs in no tier get family
+    <dataset>/untiered; eval-only runs are excluded. Each pair is averaged over the seeds present
+    in BOTH runs only (an interrupted tier must not pair a 3-seed mean with a 1-seed one);
+    n_seeds_base / n_seeds_other report the seeds each run has (code review C2)."""
     lookup = _tier_lookup(exp)
-    by_user = per_user.groupby(["dataset", "variant", "tag", "user_idx"])[WILCOXON_METRIC].mean()
     rows = []
-    for dataset in sorted(per_user["dataset"].unique()):
-        ds = by_user.loc[dataset]
-        if (BASE_VARIANT, "") not in ds.index.droplevel("user_idx"):
+    for dataset, ds in per_user.groupby("dataset", sort=True):
+        runs = {key: g for key, g in ds.groupby(["variant", "tag"], sort=True)}
+        if (BASE_VARIANT, "") not in runs:
             continue
-        base = ds.loc[(BASE_VARIANT, "")]
-        for variant, tag in sorted(set(ds.index.droplevel("user_idx")) - {(BASE_VARIANT, "")}):
+        base = runs[(BASE_VARIANT, "")]
+        for (variant, tag), other in runs.items():
+            if (variant, tag) == (BASE_VARIANT, ""):
+                continue
             tier, mode = lookup.get((variant, tag), ("untiered", "train"))
             if mode == "eval_only":  # same checkpoint, other evaluation protocol: not a paired test
                 continue
-            res = paired_wilcoxon(base, ds.loc[(variant, tag)])
+            shared = set(base["seed"]) & set(other["seed"])
+            res = paired_wilcoxon(_seed_mean(base, shared), _seed_mean(other, shared))
             rows.append({"family": f"{dataset}/{tier}", "dataset": dataset,
-                         "comparison": f"{BASE_VARIANT} vs {_run_name(variant, tag)}", **res})
+                         "comparison": f"{BASE_VARIANT} vs {_run_name(variant, tag)}", **res,
+                         "n_seeds_base": base["seed"].nunique(), "n_seeds_other": other["seed"].nunique()})
     table = pd.DataFrame(rows, columns=[c for c in WILCOXON_COLUMNS if c != "p_holm"])
     table["p_holm"] = np.nan
     for _, idx in table.groupby("family").groups.items():
         table.loc[idx, "p_holm"] = holm(table.loc[idx, "p"])
     return table[WILCOXON_COLUMNS]
+
+
+def _seed_mean(run: pd.DataFrame, seeds) -> pd.Series:
+    """Per-user NDCG@10 averaged over the given seeds (index user_idx)."""
+    return run[run["seed"].isin(seeds)].groupby("user_idx")[WILCOXON_METRIC].mean()
 
 
 RUN_DIR_PATTERN = re.compile(r"seed(\d+)")

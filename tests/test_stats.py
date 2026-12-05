@@ -421,3 +421,29 @@ def test_smoke_prefixed_tags_excluded_by_default(tmp_path, include_tags):
     expected = bool(include_tags)
     assert (SMOKE_LW_TAG in set(runs["tag"])) == expected
     assert (SMOKE_LW_TAG in set(per_user["tag"])) == expected
+
+
+SHARED_SEED = 42
+
+
+def test_wilcoxon_uses_only_seeds_present_in_both_runs():
+    """
+    Given dualview_full with seeds 42–44 and trm_only with only seed 42 (an interrupted tier)
+    When wilcoxon_table
+    Then the comparison averages over the shared seed only — p equals the test on seed 42 alone —
+    and n_seeds_base = 3, n_seeds_other = 1 show the mismatch (code review finding C2).
+    """
+    # Arrange
+    per_user = _per_user(TIER1_RUNS)
+    per_user = per_user[(per_user["variant"] != "trm_only") | (per_user["seed"] == SHARED_SEED)]
+    seed42 = per_user[per_user["seed"] == SHARED_SEED].set_index("user_idx")
+    expected = paired_wilcoxon(seed42.loc[seed42["variant"] == "dualview_full", "ndcg@10"],
+                               seed42.loc[seed42["variant"] == "trm_only", "ndcg@10"])
+
+    # Act
+    table = wilcoxon_table(per_user, EXP)
+
+    # Assert
+    row = table.set_index("comparison").loc["dualview_full vs trm_only"]
+    assert row["p"] == pytest.approx(expected["p"])
+    assert (row["n_seeds_base"], row["n_seeds_other"]) == (len(SEEDS), 1)

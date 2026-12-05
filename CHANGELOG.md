@@ -117,6 +117,11 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   instrumented (wrappers and a GradScaler proxy, restored afterwards). Also the manual check 2
   helper `goaa_grad_check` (GOAA gradient norm and zero fraction with autocast off/on; "on" needs
   CUDA). Results and the optimization decision are recorded after the GPU run.
+- GOAA gradient check (manual check 2, amended after T9 review): also reports `zero_frac_nonpad`
+  (zero fraction at the non-PAD positions of the augmented view; PAD rows are always zero, S1),
+  and `scripts/profile_epoch.py --checkpoint <best.pt>` runs the check on trained weights
+  (output `results/profile/<dataset>_<variant>_goaa_<run>.json`). Compare autocast "on" with
+  "off": fp32 `zero_frac_nonpad` is not exactly 0 on real data.
 
 - **Summary script** `scripts/summarize.py` over `src/simdcl/stats.py` (`SPEC-PHASE-B.md` §3,
   phase B PLAN D8, D9, D12). Reads every finished run `results/<dataset>/<variant>[__<tag>]/seed<k>/`

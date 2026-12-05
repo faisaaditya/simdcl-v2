@@ -13,7 +13,8 @@ import simdcl.graph
 import simdcl.models
 import simdcl.train
 from simdcl.augment import augment
-from simdcl.profiling import goaa_grad_check, profile_epoch
+from simdcl.profiling import goaa_check_run, goaa_grad_check, profile_epoch
+from simdcl.train import run_training
 
 CPU = torch.device("cpu")
 N_BATCHES = 2
@@ -120,3 +121,39 @@ def test_profile_epoch_help_subprocess(tmp_path):
     # Assert
     assert result.returncode == EXIT_OK, result.stderr
     assert "--batches" in result.stdout
+    assert "--checkpoint" in result.stdout
+
+
+def test_goaa_grad_check_zero_frac_nonpad(tiny_model, tiny_cfg):
+    """
+    Given a batch with left padding on CPU (fp32)
+    When goaa_grad_check
+    Then zero_frac_nonpad (non-PAD positions of the view only) is 0 while zero_frac (all
+    elements) is > 0 — PAD positions always have zero gradient (S1), so only the non-PAD
+    fraction can reveal fp16 underflow under AMP (manual check 2, added after T9 review).
+    """
+    # Act
+    off = goaa_grad_check(tiny_model, torch.tensor(GRAD_SEQ), tiny_cfg, CPU)["off"]
+
+    # Assert
+    assert off["zero_frac_nonpad"] == 0.0
+    assert off["zero_frac"] > 0.0
+
+
+def test_goaa_check_run_loads_checkpoint(tiny_cfg, inter_file, tmp_path):
+    """
+    Given the best.pt of a 2-epoch CPU run
+    When goaa_check_run with and without that checkpoint
+    Then both report a finite fp32 gradient norm and they differ — the check runs on the trained
+    weights, not only on a fresh model (manual check 2, added after T9 review).
+    """
+    # Arrange
+    run_training(tiny_cfg, inter_file, tmp_path / "run", CPU)
+
+    # Act
+    fresh = goaa_check_run(tiny_cfg, inter_file, CPU)
+    trained = goaa_check_run(tiny_cfg, inter_file, CPU, ckpt=tmp_path / "run" / "best.pt")
+
+    # Assert
+    assert math.isfinite(fresh["off"]["grad_norm"]) and math.isfinite(trained["off"]["grad_norm"])
+    assert trained["off"]["grad_norm"] != fresh["off"]["grad_norm"]

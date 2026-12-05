@@ -128,8 +128,9 @@ def profile_epoch(cfg: Config, data_path, device: torch.device, n_batches: int) 
 def goaa_grad_check(model, seq: torch.Tensor, cfg: Config, device: torch.device) -> dict:
     """Manual check 2: one GOAA gradient (same lines as contrastive.goaa) on one augmented view,
     with autocast off ("off", fp32) and on ("on", CUDA fp16; None on CPU). Reports grad_norm and
-    zero_frac = (grad == 0).float().mean() over all elements; PAD positions have zero gradient by
-    design (S1), so compare "on" with "off" rather than reading zero_frac alone."""
+    zero_frac = (grad == 0).float().mean() over all elements, and zero_frac_nonpad over the
+    non-PAD positions of the augmented view only: PAD positions have zero gradient by design (S1),
+    so fp16 underflow shows up as zero_frac_nonpad > 0 under "on"."""
     was_training = model.training
     model.eval()
     try:
@@ -151,4 +152,21 @@ def _goaa_grad(model, seq, seq_aug, autocast: bool) -> dict:
         opt_repr = model.encode_trm_from_emb(optimized, seq_aug)
         loss = -F.cosine_similarity(original_repr, opt_repr, dim=1).mean()
     grad = torch.autograd.grad(loss, optimized)[0]
-    return {"grad_norm": grad.float().norm().item(), "zero_frac": (grad == 0).float().mean().item()}
+    nonpad = grad[seq_aug != 0]  # [n_real, D]: PAD positions have zero gradient by design (S1)
+    return {"grad_norm": grad.float().norm().item(), "zero_frac": (grad == 0).float().mean().item(),
+            "zero_frac_nonpad": (nonpad == 0).float().mean().item() if nonpad.numel() else float("nan")}
+
+
+def goaa_check_run(cfg: Config, data_path, device: torch.device, ckpt=None) -> dict:
+    """goaa_grad_check on the first cfg.batch_size training samples (loader order not shuffled),
+    for a freshly initialized model (ckpt=None) or the weights in ckpt (e.g. a smoke best.pt).
+    The augmentation is seeded with cfg.seed, so both use the same view."""
+    set_seed(cfg.seed, cfg.deterministic, cfg.allow_tf32, cfg.cudnn_benchmark)
+    train_df, _, _, n_items = _prepare(cfg, data_path, device)
+    model = SimDCLDualView(n_items=n_items, cfg=cfg).to(device)
+    if ckpt is not None:
+        model.load_state_dict(torch.load(ckpt, map_location=device, weights_only=True))
+    ds = SeqDataset(train_df, cfg.seq_len)
+    seq = torch.stack([ds[i][1] for i in range(min(cfg.batch_size, len(ds)))])
+    set_seed(cfg.seed, cfg.deterministic, cfg.allow_tf32, cfg.cudnn_benchmark)
+    return goaa_grad_check(model, seq, cfg, device)

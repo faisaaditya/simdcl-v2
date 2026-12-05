@@ -10,6 +10,11 @@ entry states the decision it relies on.
 
 ### Changed
 
+- `cl_lambda` raises `ValueError` for an unknown `schedule` (during and after warm-up)
+  instead of silently using `decay` — the same bug class as the B6 silent fallback. Through
+  `Config` this could not happen (`cl_schedule` is validated); it protects direct callers.
+  Added after the T3 review.
+
 - **T-6** (phase B, `SPEC-PHASE-B.md` §7) — **reverses** the phase A entry "An empty training
   loader no longer crashes" below. `run_training` now raises
   `ValueError("empty training loader: <n> samples < batch_size <b> (drop_last=True)")` when the
@@ -89,6 +94,25 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 | `exclude_seen` | true | **not a thesis hyperparameter** — S4; true = thesis/notebook evaluation |
 
 ### Added
+
+- **Model variants** (`SPEC-PHASE-B.md` §2, phase B PLAN D1). `SimDCLDualView` creates only
+  the branches `cfg.variant` uses: `dualview_full` = TRM + GNN + `combine` (unchanged: same
+  `state_dict` keys and module creation order, so the same initialization for a given seed;
+  golden test unchanged); `trm_only` and `simdcl_single` = `item_emb`, `pos_emb`, `trm`;
+  `gnn_only` = `item_emb`, `gnn`. Parameter counts are therefore honest:
+  n(full) = n(trm_only) + n(gnn_only) − n(item_emb) + n(combine). `forward` returns
+  `(seq_repr, trm_out or None, gnn_out or None)`; with one branch `seq_repr` is that branch's
+  output (no `combine` layer). `forward_trm`/`encode_trm_from_emb` and `forward_gnn` raise
+  `RuntimeError("variant <v> has no TRM/GNN branch")` when the branch is absent. The trainer
+  does not skip the CL terms of absent branches yet (next phase B commit), so only
+  `dualview_full` trains end to end at this commit.
+  - **Naming caveat:** `trm_only` is **not** canonical SASRec: no causal mask, and the
+    cross-entropy loss is applied at the last position only. `simdcl_single` is the same model
+    as `trm_only` plus the TRM contrastive term.
+  - The thesis baseline numbers (`thesis_SASRec`, `thesis_BERT4Rec`, `thesis_GCSAN` in
+    `data/thesis_results.csv`, Tabel 4.12–4.14) come from code that is not in this repo
+    (none of these names occurs in `legacy/fullcodeskripso.ipynb`), so they are not
+    comparable run-for-run with the v2 variants.
 
 - **Phase B config fields** (`SPEC-PHASE-B.md` §2/§5, phase B PLAN D1–D3), both in
   `configs/base.json`; the defaults reproduce phase A exactly (golden test unchanged):

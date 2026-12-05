@@ -86,31 +86,51 @@ class SRGNN(nn.Module):
 
 
 class SimDCLDualView(nn.Module):
-    """= SimDCLPaper. n_items is passed by the caller (item_idx.max() + 1)."""
+    """= SimDCLPaper. n_items is passed by the caller (item_idx.max() + 1).
+
+    Phase B variants (cfg.variant, PLAN D1): only the branches a variant uses are created, so
+    parameter counts are honest. dualview_full = TRM + GNN + combine (phase A, same creation
+    order); trm_only / simdcl_single = TRM only; gnn_only = GNN only. With one branch, forward's
+    seq_repr is that branch's output and the absent slot is None.
+
+    trm_only is not canonical SASRec: it has no causal mask and the cross-entropy loss is applied
+    at the last position only.
+    """
 
     def __init__(self, n_items: int, cfg: Config):
         super().__init__()
         self.n_items = n_items
         self.seq_len = cfg.seq_len
         self.d_model = cfg.d_model
+        self.variant = cfg.variant
+        self.use_trm = cfg.variant != "gnn_only"
+        self.use_gnn = cfg.variant in ("dualview_full", "gnn_only")
+        # Same creation order as phase A for dualview_full (= RNG init order, PLAN D1).
         self.item_emb = nn.Embedding(n_items, cfg.d_model, padding_idx=0)
-        self.pos_emb = nn.Embedding(cfg.seq_len, cfg.d_model)
-        self.trm = TransformerEncoder(cfg.d_model, cfg.n_heads, cfg.n_layers, cfg.dropout)
-        self.gnn = SRGNN(cfg.d_model, step=cfg.gnn_step)
-        self.combine = nn.Linear(cfg.d_model * 2, cfg.d_model)
-        self.dropout = nn.Dropout(cfg.dropout)
+        if self.use_trm:
+            self.pos_emb = nn.Embedding(cfg.seq_len, cfg.d_model)
+            self.trm = TransformerEncoder(cfg.d_model, cfg.n_heads, cfg.n_layers, cfg.dropout)
+        if self.use_gnn:
+            self.gnn = SRGNN(cfg.d_model, step=cfg.gnn_step)
+        if self.use_trm and self.use_gnn:
+            self.combine = nn.Linear(cfg.d_model * 2, cfg.d_model)
+        self.dropout = nn.Dropout(cfg.dropout)  # no parameters
         self._init_weights()
 
     def _init_weights(self):
         std = 0.02
         nn.init.normal_(self.item_emb.weight, mean=0.0, std=std)
-        nn.init.normal_(self.pos_emb.weight, mean=0.0, std=std)
-        nn.init.xavier_uniform_(self.combine.weight)
-        if self.combine.bias is not None:
-            nn.init.zeros_(self.combine.bias)
+        if self.use_trm:
+            nn.init.normal_(self.pos_emb.weight, mean=0.0, std=std)
+        if self.use_trm and self.use_gnn:
+            nn.init.xavier_uniform_(self.combine.weight)
+            if self.combine.bias is not None:
+                nn.init.zeros_(self.combine.bias)
 
     def encode_trm_from_emb(self, emb: Tensor, seq: Tensor) -> Tensor:
         """Item embeddings [B, L, D] -> TRM representation [B, D] (legacy forward_trm body)."""
+        if not self.use_trm:
+            raise RuntimeError(f"variant {self.variant} has no TRM branch")
         B, L = seq.size()
         pos_ids = torch.arange(L, device=seq.device).unsqueeze(0).expand(B, -1)
         x = emb + self.pos_emb(pos_ids)
@@ -125,14 +145,21 @@ class SimDCLDualView(nn.Module):
 
     def forward_gnn(self, seq: Tensor) -> Tensor:
         """SR-GNN over unique items, mapped back to positions via alias (B1)."""
+        if not self.use_gnn:
+            raise RuntimeError(f"variant {self.variant} has no GNN branch")
         alias, A, nodes = batch_graph(seq)
         h = self.gnn(A, self.item_emb(nodes))  # per node
         h_pos = h.gather(1, alias.unsqueeze(-1).expand(-1, -1, h.size(-1)))  # back to positions
         return last_nonzero(h_pos, seq)
 
-    def forward(self, seq: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-        trm_out = self.forward_trm(seq)
-        gnn_out = self.forward_gnn(seq)
+    def forward(self, seq: Tensor) -> tuple[Tensor, Tensor | None, Tensor | None]:
+        """-> (seq_repr, trm_out or None, gnn_out or None). With one branch, seq_repr is its output."""
+        trm_out = self.forward_trm(seq) if self.use_trm else None
+        gnn_out = self.forward_gnn(seq) if self.use_gnn else None
+        if trm_out is None:
+            return gnn_out, None, gnn_out
+        if gnn_out is None:
+            return trm_out, trm_out, None
         combined = torch.cat([trm_out, gnn_out], dim=1)
         combined = F.relu(self.combine(combined))
         return combined, trm_out, gnn_out

@@ -20,7 +20,7 @@ import torch
 import torch.nn.functional as F
 
 from simdcl.augment import augment
-from simdcl.config import Config
+from simdcl.config import CL_SCHEDULES, Config
 from simdcl.contrastive import debiased_info_nce, goaa, object_filtering
 from simdcl.data import SeqDataset, leave_last_2_split, load_interactions, make_loader
 from simdcl.evaluate import EvalResult, evaluate_fullsort
@@ -58,7 +58,10 @@ def cl_lambda(epoch: int, total: int, base: float, warmup: int, schedule: str = 
 
     schedule="legacy_rise" keeps the notebook's base·(1−cos(πx))/2 after warm-up (rises to base
     at epoch == total), to measure the B5 effect; the warm-up is the same for both.
+    An unknown schedule raises ValueError (no silent fallback to "decay").
     """
+    if schedule not in CL_SCHEDULES:
+        raise ValueError(f"Unknown cl schedule {schedule!r}; allowed: {CL_SCHEDULES}")
     if epoch <= warmup:
         return base * (epoch / max(1, warmup))
     if schedule == "legacy_rise":

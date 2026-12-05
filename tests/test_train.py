@@ -95,6 +95,22 @@ def test_cl_lambda_legacy_rise():
     assert legacy[TOTAL] == pytest.approx(BASE)
 
 
+UNKNOWN_SCHEDULE = "x"
+
+
+@pytest.mark.parametrize("epoch", [0, TOTAL], ids=["warmup", "after_warmup"])
+def test_cl_lambda_unknown_schedule_raises(epoch):
+    """
+    Given an unknown schedule name
+    When cl_lambda is called during or after warm-up
+    Then ValueError — an unknown name silently falling back to "decay" is the same bug class as
+    the B6 silent fallback (added after T3 review).
+    """
+    # Act / Assert
+    with pytest.raises(ValueError, match="schedule"):
+        cl_lambda(epoch, TOTAL, BASE, WARMUP, schedule=UNKNOWN_SCHEDULE)
+
+
 PATIENCE = 2
 
 

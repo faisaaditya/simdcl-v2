@@ -8,6 +8,26 @@ entry states the decision it relies on.
 
 ## [Unreleased]
 
+### Measurements and decisions (phase B, 2026-12-05)
+
+- **Profiling** (`docs/ENVIRONMENT.md` → Profiling; ml-1m, `dualview_full`, 200 batches, GPU,
+  commit `7684e06`): % of train step — forward 30.3%, backward + optimizer 19.5%, data loading
+  18.2%, graph building 17.6%, GOAA 11.3%, augmentation 3.0%.
+- **Optimization decision (D14, developer):** forward is the only segment ≥ 30% (by 0.3 points),
+  but it is model compute, not overhead, so **forward is not optimized** (that T11 is cancelled).
+  T11 is redefined: build the session graph in the DataLoader `collate_fn` with
+  `num_workers > 0` (data loading + graph ≈ 36% of the step, CPU work that can overlap with the
+  GPU), with golden test and CPU same-seed validation metrics identical, and kept only if the
+  ml-1m `dualview_full` smoke `epoch_time` drops by ≥ 15%; otherwise cancelled with the numbers.
+- **GOAA gradient under AMP (manual check 2):** fp16 autocast flushes 3.8–3.9% of the non-PAD
+  GOAA gradient elements to zero (0% in fp32), on a fresh model and on the smoke `best.pt`; the
+  gradient norm is unchanged to 4–5 digits. Recorded only; no code change in phase B. Phase C
+  backlog: run GOAA in fp32 and measure before/after.
+- **GPU smoke runs** of the four variants (2 epochs, ml-1m, seed 42, tag `smoke`): finite loss,
+  no OOM, 0–3 GradScaler-skipped steps per epoch, peak memory 91–171 MiB; numbers in
+  `docs/ENVIRONMENT.md`. No config default changed.
+- Tests: 259 passed on CPU; `pytest --cov=src` total 98%.
+
 ### Changed
 
 - **CL branches with zero static weight are skipped** (phase B PLAN D4). A branch's CL term

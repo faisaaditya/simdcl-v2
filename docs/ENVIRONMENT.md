@@ -47,11 +47,64 @@ Notes:
   evaluation loop). **Not profiled yet** — see the phase B backlog (profiling one epoch).
 - Loss is finite and decreasing; no OOM.
 
+### Profiling — ml-1m, `dualview_full`, 200 batches, GPU (phase B, 2026-12-05)
+
+- **Command:** `python scripts/profile_epoch.py --dataset ml-1m --variant dualview_full --batches 200 --device cuda`
+  (first step of the sequential chain in `results/phase-b-gpu.log`; no other GPU job running).
+- **Code:** commit `7684e06` (clean tree, from `results/profile/ml-1m_dualview_full.json`);
+  `configs/base.json` defaults, seed 42, epoch 1 learning rate. Driver 621.47.
+- **Method:** `time.perf_counter()` with `torch.cuda.synchronize()` at every segment boundary;
+  `train.py` not instrumented (wrappers + GradScaler proxy, `src/simdcl/profiling.py`). `graph`
+  counts only calls inside train steps (400 = 2 per batch); `forward` excludes graph, augment
+  and GOAA.
+
+| Segment | Seconds (200 batches) | % of train step |
+|---|---|---|
+| data_loading | 3.445 | 18.2% |
+| graph (session graph building) | 3.320 | 17.6% |
+| augment | 0.573 | 3.0% |
+| goaa | 2.134 | 11.3% |
+| forward | 5.730 | 30.3% |
+| backward_optimizer | 3.679 | 19.5% |
+| **train step (sum)** | **18.882** | 100% |
+| eval_val (one full-sort validation pass) | 1.964 | — |
+| total | 20.852 | — |
+
+Decision (D14, developer): `forward` is ≥ 30% (by 0.3 points) but is model compute, not overhead,
+so it is not optimized. T11 instead targets data_loading + graph (≈ 36% of the step, CPU work
+that can overlap with the GPU): graph building in the DataLoader `collate_fn` with
+`num_workers > 0`, kept only if the smoke `epoch_time` drops by ≥ 15%. See CHANGELOG.
+
+### Smoke runs phase B — ml-1m, 2 epochs, seed 42, GPU (2026-12-05)
+
+- **Command:** `python scripts/run_experiment.py --dataset ml-1m --variant <v> --seed 42
+  --overrides '{"epochs": 2}' --tag smoke --device cuda`, the four variants in sequence after
+  profiling (same chain, `results/phase-b-gpu.log`).
+- **Code:** commit `7684e06`, `dirty: false` (from each run's `git.json`). Output
+  `results/ml-1m/<variant>__smoke/seed42/`, not in git; tag `smoke` is excluded from
+  `results/summary/` by default (checked: `scripts/summarize.py` → 0 v2 rows).
+- No OOM, `train_loss` finite in every epoch of every variant.
+
+| Variant | epoch_time ep1 / ep2 | max_mem_alloc | scaler_skipped_steps ep1 / ep2 | grad_norm_mean ep1 / ep2 | test HR@10 | test NDCG@10 | n_params |
+|---|---|---|---|---|---|---|---|
+| dualview_full | 206.4 / 214.5 s | 178,811,904 B (170.5 MiB) | 1 / 3 | 1.769 / 2.889 | 0.2023 | 0.1106 | 392,320 |
+| trm_only | 53.3 / 47.2 s | 115,835,904 B (110.5 MiB) | 0 / 3 | 0.863 / 1.420 | 0.2200 | 0.1233 | 338,496 |
+| gnn_only | 68.6 / 66.7 s | 94,963,712 B (90.6 MiB) | 0 / 0 | 0.331 / 0.424 | 0.0609 | 0.0308 | 282,816 |
+| simdcl_single | 106.1 / 106.4 s | 154,803,712 B (147.6 MiB) | 0 / 2 | 0.947 / 1.400 | 0.2379 | 0.1342 | 338,496 |
+
+Notes:
+- `epoch_time` includes the validation pass; best epoch = 2 for all four (2 epochs only).
+- These are 2-epoch smoke numbers, not results: no comparison between variants is drawn from
+  them, and no config default was changed because of them (SPEC §8).
+- `dualview_full` matches the phase A smoke run closely (test HR@10 0.2023 vs 0.2022;
+  `deterministic` is false, so bitwise equality is not expected). Its epoch is ~15% faster
+  than phase A (206–214 s vs 226–242 s); not attributed to a cause (one run each).
+
 ### Manual checks after code review (2026-12-04)
 
 | # | Check | Status |
 |---|---|---|
 | 1 | B6: `object_filtering` threshold under AMP | Done: before B6 AMP 0.85 / fp32 0.0028879810; after B6 AMP 0.0028848641 (see CHANGELOG B6) |
-| 2 | GOAA gradient underflow under fp16 autocast (`grad.norm`, zero fraction, AMP on vs off, one batch) | **Pending** — no result recorded yet |
-| 3 | AMP stability: `isfinite(loss)` and no NaN gradients over ~100 AMP steps | Partly covered: smoke loss finite over 2 epochs; gradient NaN check pending |
+| 2 | GOAA gradient underflow under fp16 autocast (`grad.norm`, zero fraction, AMP on vs off, one batch) | **Done (2026-12-05), underflow found.** `scripts/profile_epoch.py`, ml-1m, first 256 train sequences, one GOAA step. Fresh model: grad_norm off 0.136628 / on 0.136638; zero fraction at non-PAD positions off 0 / on **3.89%**. Smoke `dualview_full` best.pt: grad_norm 0.089081 / 0.089078; non-PAD zeros off 0 / on **3.77%**. All-element zero fraction (incl. PAD rows, always 0 by S1) 24.7% off / 27.5–27.6% on. The norm is unchanged to 4–5 digits, so the lost elements are tiny, but fp16 does flush part of the GOAA gradient to zero. Not fixed in phase B; phase C backlog: run GOAA in fp32, measured before/after |
+| 3 | AMP stability: `isfinite(loss)` and no NaN gradients over ~100 AMP steps | Mostly covered (2026-12-05): phase B smoke runs, loss finite for all four variants; `scaler_skipped_steps` (GradScaler steps skipped for inf/NaN gradients) 0–3 per epoch, see the phase B smoke table. Occasional skips are how GradScaler calibrates its scale; a sustained rise in a long run would be the signal to look at |
 | 4 | `epoch_time` vs the notebook (B2 keeps dropout on; ~30–45% slower TRM branch on CPU) | **Pending** — needs a notebook timing on the same machine |

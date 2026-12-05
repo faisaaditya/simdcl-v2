@@ -110,6 +110,14 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
 
 ### Added
 
+- **Epoch profiler** `scripts/profile_epoch.py` over `src/simdcl/profiling.py` (`SPEC-PHASE-B.md`
+  §4): seconds and % of the train step for data loading, graph building (train step only),
+  augmentation, GOAA, forward, backward + optimizer, plus one validation pass, written to
+  `results/profile/<dataset>_<variant>.json` with config, env and git info; `train.py` is not
+  instrumented (wrappers and a GradScaler proxy, restored afterwards). Also the manual check 2
+  helper `goaa_grad_check` (GOAA gradient norm and zero fraction with autocast off/on; "on" needs
+  CUDA). Results and the optimization decision are recorded after the GPU run.
+
 - **Summary script** `scripts/summarize.py` over `src/simdcl/stats.py` (`SPEC-PHASE-B.md` §3,
   phase B PLAN D8, D9, D12). Reads every finished run `results/<dataset>/<variant>[__<tag>]/seed<k>/`
   (other layouts — phase A `results/smoke/`, `profile/`, `summary/`, `*.incomplete-*` — are

@@ -6,6 +6,7 @@ import torch
 
 from simdcl.config import Config
 from simdcl.models import SimDCLDualView
+from torch_state import torch_state_guard
 
 INTER_HEADER = "user_id:token\titem_id:token\ttimestamp:float\tnote:token"
 INTER_N_USERS = 30
@@ -15,6 +16,13 @@ INTER_MAX_LEN = 12
 INTER_SEED = 0
 # Steam-like extra column: empty fields and values containing spaces
 INTER_NOTES = ("", "great game", "ok", "", "would  play again")
+
+
+@pytest.fixture(autouse=True)
+def restore_torch_state():
+    """T-4: every test leaves backend flags and torch/random/numpy RNG as it found them."""
+    with torch_state_guard():
+        yield
 
 
 @pytest.fixture

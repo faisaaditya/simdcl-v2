@@ -24,5 +24,6 @@ Spesifikasi lengkap: `SPEC-V2.md`. Kode asli (jangan diubah): `legacy/fullcodesk
 - Tes: `pytest -q` (cepat, CPU, data sintetis kecil). Coverage: `pytest --cov=src`.
 - Training panjang dijalankan di latar belakang: `nohup python scripts/run_experiment.py ... > results/<nama>.log 2>&1 &`. Jangan menjalankan matriks eksperimen penuh tanpa diminta.
 - GPU 8 GB: jika OOM, laporkan angka memori; jangan ubah batch size diam-diam.
+- Jangan menjalankan dua job GPU bersamaan bila angka waktu/memori akan dipakai (profiling, smoke, eksperimen): rantai berurutan dengan `&&` dalam satu `nohup bash -c '...'`.
 - `datasets/`, `results/`, dan `*.pt` tidak boleh di-commit.
 - Commit kecil dan bermakna (conventional commits). Jangan push tanpa diminta.

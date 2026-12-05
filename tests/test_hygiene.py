@@ -3,7 +3,6 @@
 import re
 from pathlib import Path
 
-import pytest
 import torch
 
 from simdcl.train import set_seed
@@ -17,23 +16,6 @@ FORBIDDEN = re.compile(
 )
 
 
-@pytest.fixture
-def restore_backend_flags():
-    saved = (
-        torch.backends.cuda.matmul.allow_tf32,
-        torch.backends.cudnn.allow_tf32,
-        torch.backends.cudnn.benchmark,
-        torch.backends.cudnn.deterministic,
-    )
-    yield
-    (
-        torch.backends.cuda.matmul.allow_tf32,
-        torch.backends.cudnn.allow_tf32,
-        torch.backends.cudnn.benchmark,
-        torch.backends.cudnn.deterministic,
-    ) = saved
-
-
 def _backend_flags():
     return (
         torch.backends.cuda.matmul.allow_tf32,
@@ -42,7 +24,7 @@ def _backend_flags():
     )
 
 
-def test_set_seed_flags(restore_backend_flags):
+def test_set_seed_flags():
     # Act / Assert — all off
     set_seed(SEED, deterministic=False, allow_tf32=False, cudnn_benchmark=False)
     assert _backend_flags() == (False, False, False)

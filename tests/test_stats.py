@@ -10,9 +10,12 @@ import pandas as pd
 import pytest
 from scipy import stats as sps
 
+from golden_record import GOLDEN_DIR, golden_files
+from simdcl.experiment import REPO_ROOT, load_experiments
 from simdcl.stats import (collect, holm, mean_std_table, paired_wilcoxon, summary_tables, thesis_vs_v2,
                           wilcoxon_table)
 
+THESIS_CSV = REPO_ROOT / "data" / "thesis_results.csv"
 N_USERS = 40
 P_ONE = 1.0
 
@@ -506,3 +509,42 @@ def test_collect_skips_run_without_per_user_csv(tmp_path):
     # Assert
     assert "simdcl_single" not in set(runs["variant"])
     assert len(runs) == len(TIER1_RUNS) * len(SEEDS)
+
+
+GOLDEN_SUMMARY_DIR = GOLDEN_DIR / "summary"
+GOLDEN_SUMMARY_CSVS = ("metrics_mean_std.csv", "wilcoxon.csv")
+GOLDEN_RUNS = {("dualview_full", ""): 0.0, ("trm_only", ""): 0.04, ("gnn_only", ""): -0.03,
+               ("simdcl_single", ""): 0.01, ("dualview_full", "no_cl"): -0.01,
+               ("dualview_full", "extra"): 0.02}
+GOLDEN_HR_OFFSET = 0.1
+
+
+def build_golden_results(results_root: Path) -> None:
+    """Fixed synthetic runner output for the summarize golden (P1): Tier 1 (4 variants), one 2a run
+    and one untiered run, 3 seeds each; hr@k differs per seed so the std columns are not all 0."""
+    per_user = _per_user(GOLDEN_RUNS)
+    for (variant, tag, seed), g in per_user.groupby(["variant", "tag", "seed"]):
+        ndcg = g["ndcg@10"].to_numpy()
+        _write_run(results_root, DS, variant, tag, seed, ndcg, hr10=float(ndcg.mean()) + GOLDEN_HR_OFFSET)
+
+
+def test_summary_csvs_byte_identical_to_golden(tmp_path):
+    """
+    Given the fixed synthetic results of build_golden_results and the repo's experiments.json
+    When summary_tables runs and its tables are written with to_csv(index=False)
+    Then metrics_mean_std.csv and wilcoxon.csv equal tests/golden/summary/ byte for byte — p_holm
+    included, since the Holm family size changes every adjusted p-value (phase C2 D5). The golden
+    files were recorded from master code before stats.py changed; re-recording needs a written
+    reason in CHANGELOG.md.
+    """
+    # Arrange
+    results = tmp_path / "results"
+    build_golden_results(results)
+
+    # Act
+    tables = summary_tables(results, load_experiments(), THESIS_CSV)
+
+    # Assert
+    actual = {GOLDEN_SUMMARY_DIR / name: tables[name].to_csv(index=False).encode()
+              for name in GOLDEN_SUMMARY_CSVS}
+    assert actual == golden_files(actual)

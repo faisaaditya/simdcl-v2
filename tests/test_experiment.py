@@ -566,3 +566,26 @@ def test_crashed_run_restores_streams_and_reruns_clean(repo, results_root, base,
     out = run_dir(_spec(), results_root)
     assert len(list(out.parent.glob(f"{out.name}.incomplete-*"))) == 1
     assert len(_runs(results_root)) == 1
+
+
+PHASE_C2_KEYS = ("graph_impl", "last_index_impl")
+
+
+def test_old_config_without_impl_keys_is_skipped(repo, results_root, base, exp):
+    """
+    Given a finished run whose config.json predates phase C2 (no graph_impl / last_index_impl)
+    When run_one is called again for the same spec
+    Then it is skipped, not refused — from_json fills the missing keys with their defaults, so
+    finished Tier 1 runs are neither rejected nor rerun (G8, phase C2 D11).
+    """
+    # Arrange
+    run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+    config_path = run_dir(_spec(), results_root) / "config.json"
+    old_config = {k: v for k, v in json.loads(config_path.read_text()).items() if k not in PHASE_C2_KEYS}
+    config_path.write_text(json.dumps(old_config, indent=2, sort_keys=True) + "\n")
+
+    # Act
+    status = run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+
+    # Assert
+    assert status == "skipped"

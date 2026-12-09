@@ -1,12 +1,15 @@
 """SimDCLDualView (notebook cell 10)."""
 
 import contextlib
+import re
+from pathlib import Path
 
 import pytest
 import torch
 
 from simdcl.graph import batch_graph
-from simdcl.models import SimDCLDualView
+from simdcl.legacy import legacy_build_session_graph, legacy_last_nonzero
+from simdcl.models import SimDCLDualView, last_nonzero
 
 N_ITEMS = 41  # matches tiny_model: 40 items + PAD
 D_MODEL = 16  # tiny_cfg.d_model
@@ -240,3 +243,250 @@ def test_forward_with_precomputed_graph_matches(tiny_model):
 
     # Assert
     assert all(torch.equal(a, b) for a, b in zip(reference, precomputed))
+
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src" / "simdcl"
+DIRECT_LAST_NONZERO_CALL = re.compile(r"(?<![\w.])last_nonzero\(")
+LAST_NONZERO_DEF = "def last_nonzero(hidden: Tensor, seq: Tensor) -> Tensor:"
+
+
+def test_no_direct_last_nonzero_calls_in_src():
+    """
+    Given every module under src/simdcl
+    When searched for a bare last_nonzero( call
+    Then the only hit is its definition in models.py — every caller goes through model._last,
+    so last_index_impl="legacy" reaches both branches (PLAN D12).
+    """
+    # Act
+    hits = [
+        (path.name, line.strip())
+        for path in sorted(SRC_DIR.glob("*.py"))
+        for line in path.read_text().splitlines()
+        if DIRECT_LAST_NONZERO_CALL.search(line)
+    ]
+
+    # Assert
+    assert hits == [("models.py", LAST_NONZERO_DEF)]
+
+
+SHORT_LEFT_PADDED_SEQ = [[0, 0, 3, 4, 5]]
+FULL_SEQ = [[1, 2, 3, 4, 5]]  # length == tiny_cfg.seq_len
+LAST_INDEX_ENCODERS = {
+    "forward_trm": lambda model, seq: model.forward_trm(seq),
+    "encode_trm_from_emb": lambda model, seq: model.encode_trm_from_emb(model.item_emb(seq), seq),
+    "forward_gnn": lambda model, seq: model.forward_gnn(seq),
+}
+
+
+def _impl_model(tiny_cfg, **impl_flags):
+    torch.manual_seed(0)
+    model = SimDCLDualView(n_items=N_ITEMS, cfg=tiny_cfg.with_overrides(**impl_flags))
+    return model.eval()
+
+
+@pytest.mark.parametrize("encoder", list(LAST_INDEX_ENCODERS))
+def test_last_index_impl_legacy_differs_on_short_session_graph_fixed(tiny_cfg, encoder):
+    """
+    Given two same-seed models with graph_impl="fixed" that differ only in last_index_impl
+    When a left-padded session shorter than seq_len is encoded
+    Then the outputs differ — legacy reads position mask.sum()-1 (B4), which is a PAD slot here.
+    """
+    # Arrange
+    fixed = _impl_model(tiny_cfg, last_index_impl="fixed")
+    legacy = _impl_model(tiny_cfg, last_index_impl="legacy")
+    seq = torch.tensor(SHORT_LEFT_PADDED_SEQ)
+
+    # Act
+    with torch.no_grad():
+        out_fixed = LAST_INDEX_ENCODERS[encoder](fixed, seq)
+        out_legacy = LAST_INDEX_ENCODERS[encoder](legacy, seq)
+
+    # Assert
+    assert not torch.allclose(out_fixed, out_legacy)
+
+
+@pytest.mark.parametrize("encoder", list(LAST_INDEX_ENCODERS))
+def test_last_index_impl_legacy_equal_on_full_session_graph_fixed(tiny_cfg, encoder):
+    """
+    Given the same pair of models
+    When a full-length session (no PAD) is encoded
+    Then the outputs are bitwise equal — B4 only bites when there is padding.
+    """
+    # Arrange
+    fixed = _impl_model(tiny_cfg, last_index_impl="fixed")
+    legacy = _impl_model(tiny_cfg, last_index_impl="legacy")
+    seq = torch.tensor(FULL_SEQ)
+
+    # Act
+    with torch.no_grad():
+        out_fixed = LAST_INDEX_ENCODERS[encoder](fixed, seq)
+        out_legacy = LAST_INDEX_ENCODERS[encoder](legacy, seq)
+
+    # Assert
+    assert torch.equal(out_fixed, out_legacy)
+
+
+GRAPH_SENSITIVE_BATCH = [[0, 0, 3, 4, 5], [5, 6, 5, 7, 8]]  # left padding; repeated item
+
+
+def test_graph_impl_legacy_changes_gnn_not_trm(tiny_cfg):
+    """
+    Given two same-seed models with last_index_impl="fixed" that differ only in graph_impl
+    When a batch with left padding and a repeated item is encoded
+    Then forward_gnn differs (B1: graph over positions, no alias) and forward_trm is bitwise equal.
+    """
+    # Arrange
+    fixed = _impl_model(tiny_cfg, graph_impl="fixed")
+    legacy = _impl_model(tiny_cfg, graph_impl="legacy")
+    seq = torch.tensor(GRAPH_SENSITIVE_BATCH)
+
+    # Act
+    with torch.no_grad():
+        gnn_fixed, gnn_legacy = fixed.forward_gnn(seq), legacy.forward_gnn(seq)
+        trm_fixed, trm_legacy = fixed.forward_trm(seq), legacy.forward_trm(seq)
+
+    # Assert
+    assert not torch.allclose(gnn_fixed, gnn_legacy)
+    assert torch.equal(trm_fixed, trm_legacy)
+
+
+def test_graph_impl_legacy_rejects_precomputed_graph(tiny_cfg):
+    """
+    Given a graph_impl="legacy" model and a graph precomputed by batch_graph (the fixed format)
+    When forward_gnn is called with it
+    Then ValueError — silently ignoring the graph would hide a misconfigured loader.
+    """
+    # Arrange
+    legacy = _impl_model(tiny_cfg, graph_impl="legacy")
+    seq = torch.tensor(GRAPH_SENSITIVE_BATCH)
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="precomputed graph"):
+        legacy.forward_gnn(seq, graph=batch_graph(seq))
+
+
+IMPL_FLAG_COMBOS = [
+    {"graph_impl": g, "last_index_impl": l} for g in ("fixed", "legacy") for l in ("fixed", "legacy")
+]
+
+
+@pytest.mark.parametrize("impl_flags", IMPL_FLAG_COMBOS, ids=lambda f: f"{f['graph_impl']}-{f['last_index_impl']}")
+def test_impl_flags_keep_state_dict(tiny_cfg, impl_flags):
+    """
+    Given a same-seed model per impl flag combination
+    When its state_dict is compared with the default model's
+    Then keys, shapes and values are identical — the flags add no parameters and do not shift the
+    RNG init order, so phase A/B checkpoints load into legacy models and back.
+    """
+    # Arrange
+    reference = _impl_model(tiny_cfg).state_dict()
+
+    # Act
+    state = _impl_model(tiny_cfg, **impl_flags).state_dict()
+
+    # Assert
+    assert list(state) == list(reference)
+    assert all(torch.equal(state[k], reference[k]) for k in reference)
+
+
+FUSE_ATOL = 1e-5
+FUSE_PROBE_ROWS = 3
+
+
+def test_fuse_concat_order(tiny_model):
+    """
+    Given a probe z and the combine layer's weight split into its TRM half W[:, :d] and GNN half W[:, d:]
+    When fuse gets z in one slot and zeros in the other
+    Then fuse(z, 0) = relu(z W_trm^T + b) and fuse(0, z) = relu(z W_gnn^T + b) — the concat order is
+    [TRM, GNN], which branch_eval's zero_* modes and weight norms rely on.
+    """
+    # Arrange
+    torch.manual_seed(1)
+    z = torch.randn(FUSE_PROBE_ROWS, D_MODEL)
+    zeros = torch.zeros_like(z)
+    W, b = tiny_model.combine.weight, tiny_model.combine.bias
+
+    # Act
+    with torch.no_grad():
+        trm_slot = tiny_model.fuse(z, zeros)
+        gnn_slot = tiny_model.fuse(zeros, z)
+        expected_trm = torch.relu(z @ W[:, :D_MODEL].T + b)
+        expected_gnn = torch.relu(z @ W[:, D_MODEL:].T + b)
+
+    # Assert
+    assert torch.allclose(trm_slot, expected_trm, atol=FUSE_ATOL)
+    assert torch.allclose(gnn_slot, expected_gnn, atol=FUSE_ATOL)
+
+
+def test_forward_uses_fuse(tiny_model):
+    """
+    Given tiny_model in eval mode
+    When forward's seq_repr is compared with fuse applied to forward's own branch outputs
+    Then they are bitwise equal — forward and branch_eval share one fusion code path.
+    """
+    # Arrange
+    tiny_model.eval()
+    seq = torch.tensor(LEFT_PADDED_BATCH)
+
+    # Act
+    with torch.no_grad():
+        seq_repr, z_trm, z_gnn = tiny_model(seq)
+        fused = tiny_model.fuse(z_trm, z_gnn)
+
+    # Assert
+    assert torch.equal(seq_repr, fused)
+
+
+LAST_INDEX_FUNCTIONS = {"fixed": last_nonzero, "legacy": legacy_last_nonzero}
+
+
+@pytest.mark.parametrize("last_index_impl", list(LAST_INDEX_FUNCTIONS))
+def test_graph_impl_legacy_forward_gnn_is_notebook_composition(tiny_cfg, last_index_impl):
+    """
+    Given a graph_impl="legacy" model with either last_index_impl
+    When forward_gnn encodes a batch with left padding and a repeated item
+    Then it is bitwise equal to last(gnn(legacy_build_session_graph(seq), item_emb(seq)), seq) built
+    from the notebook-verified port — "differs from fixed" alone would also accept a legacy path
+    that ignores last_index_impl (code review T2). Dropping the graph cannot be caught through the
+    output: see test_graph_impl_legacy_readout_independent_of_graph.
+    """
+    # Arrange
+    model = _impl_model(tiny_cfg, graph_impl="legacy", last_index_impl=last_index_impl)
+    seq = torch.tensor(GRAPH_SENSITIVE_BATCH)
+    last = LAST_INDEX_FUNCTIONS[last_index_impl]
+
+    # Act
+    with torch.no_grad():
+        out = model.forward_gnn(seq)
+        expected = last(model.gnn(legacy_build_session_graph(seq), model.item_emb(seq)), seq)
+
+    # Assert
+    assert torch.equal(out, expected)
+
+
+READOUT_SESSIONS = [  # left padding, repeated items, a PAD hole, a full session
+    [0, 0, 3, 4, 5], [5, 6, 5, 7, 8], [0, 3, 0, 5, 6], [1, 2, 3, 4, 5], [7, 7, 8, 7, 9],
+]
+
+
+@pytest.mark.parametrize("last_index_impl", list(LAST_INDEX_FUNCTIONS))
+def test_graph_impl_legacy_readout_independent_of_graph(tiny_cfg, last_index_impl):
+    """
+    Given a graph_impl="legacy" model
+    When forward_gnn's read-out is compared with the same GNN run on an all-zero adjacency
+    Then they are bitwise equal — B1 property: a row of the legacy A is indexed by node and is non-zero
+    only for nodes with an outgoing edge, while the read-out position p >= n_nodes - 1, so A[p] = 0
+    and the read-out depends on one item embedding only, under both last-index rules (RESULTS-NOTES §3).
+    """
+    # Arrange
+    model = _impl_model(tiny_cfg, graph_impl="legacy", last_index_impl=last_index_impl)
+    seq = torch.tensor(READOUT_SESSIONS)
+    last = LAST_INDEX_FUNCTIONS[last_index_impl]
+
+    # Act
+    with torch.no_grad():
+        out = model.forward_gnn(seq)
+        no_graph = last(model.gnn(torch.zeros_like(legacy_build_session_graph(seq)), model.item_emb(seq)), seq)
+
+    # Assert
+    assert torch.equal(out, no_graph)

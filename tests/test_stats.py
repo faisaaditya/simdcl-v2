@@ -10,9 +10,12 @@ import pandas as pd
 import pytest
 from scipy import stats as sps
 
+from golden_record import GOLDEN_DIR, golden_files
+from simdcl.experiment import REPO_ROOT, load_experiments
 from simdcl.stats import (collect, holm, mean_std_table, paired_wilcoxon, summary_tables, thesis_vs_v2,
                           wilcoxon_table)
 
+THESIS_CSV = REPO_ROOT / "data" / "thesis_results.csv"
 N_USERS = 40
 P_ONE = 1.0
 
@@ -126,7 +129,8 @@ def test_holm_matches_hand_example():
 DS = "ds"
 SEEDS = (42, 43, 44)
 TABLE_USERS = 30
-EXP = {"tiers": {
+VARIANTS = {"dualview_full": {}, "trm_only": {}, "gnn_only": {}, "simdcl_single": {}}  # as experiments.json
+EXP = {"variants": VARIANTS, "tiers": {
     "1": {"runs": [{"variant": "dualview_full"}, {"variant": "trm_only"}, {"variant": "gnn_only"}]},
     "2a": {"runs": [{"variant": "dualview_full", "tag": "no_cl"}]},
     "3": {"runs": [{"variant": "dualview_full", "tag": "exclude_seen_false", "mode": "eval_only"}]},
@@ -149,6 +153,98 @@ def _per_user(runs, dataset=DS):
 
 TIER1_RUNS = {("dualview_full", ""): 0.0, ("trm_only", ""): -0.05, ("gnn_only", ""): -0.02}
 TIER2A_RUNS = {("dualview_full", "no_cl"): -0.01}
+
+
+EXP_C2 = {"variants": VARIANTS, "tiers": {**EXP["tiers"], "c2": {"runs": [
+    {"variant": "dualview_full", "tag": "legacy", "baselines": ["trm_only", "dualview_full"]},
+    {"variant": "trm_only", "tag": "legacy_last", "baselines": ["trm_only"]},
+]}}}
+C2_RUNS = {("dualview_full", "legacy"): -0.03, ("trm_only", "legacy_last"): -0.06}
+C2_FAMILY = f"{DS}/c2"
+EXPECTED_C2_COMPARISONS = [
+    "trm_only vs dualview_full__legacy",
+    "dualview_full vs dualview_full__legacy",
+    "trm_only vs trm_only__legacy_last",
+]
+
+
+def test_c2_comparisons_per_run_baselines():
+    """
+    Given Tier 1 results plus dualview_full__legacy and trm_only__legacy_last
+    When wilcoxon_table reads each run's baselines from experiments.json
+    Then the c2 family holds exactly the three baseline comparisons, in baseline order — legacy
+    dualview is compared with trm_only and with the fixed dualview_full, legacy trm_only only with
+    trm_only (phase C2 PLAN D5).
+    """
+    # Act
+    table = wilcoxon_table(_per_user({**TIER1_RUNS, **C2_RUNS}), EXP_C2)
+
+    # Assert
+    c2 = table[table["family"] == C2_FAMILY]
+    assert list(c2["comparison"]) == EXPECTED_C2_COMPARISONS
+
+
+def test_c2_holm_family_size_three():
+    """
+    Given Tier 1 and c2 results
+    When wilcoxon_table runs
+    Then the c2 rows' p_holm is Holm over exactly those three p-values, and the Tier 1 rows equal a
+    table without c2 — per-run baselines add comparisons to the c2 family only.
+    """
+    # Arrange
+    tier1_only = wilcoxon_table(_per_user(TIER1_RUNS), EXP_C2)
+
+    # Act
+    table = wilcoxon_table(_per_user({**TIER1_RUNS, **C2_RUNS}), EXP_C2)
+
+    # Assert
+    c2 = table[table["family"] == C2_FAMILY]
+    assert len(c2) == len(EXPECTED_C2_COMPARISONS)
+    np.testing.assert_array_equal(c2["p_holm"].to_numpy(), holm(c2["p"]))
+    pd.testing.assert_frame_equal(table[table["family"] == f"{DS}/1"].reset_index(drop=True), tier1_only)
+
+
+@pytest.mark.parametrize(
+    ("present", "expected"),
+    [
+        ({**TIER1_RUNS, **C2_RUNS}, EXPECTED_C2_COMPARISONS),
+        ({k: v for k, v in {**TIER1_RUNS, **C2_RUNS}.items() if k != ("trm_only", "")},
+         ["dualview_full vs dualview_full__legacy"]),
+        ({k: v for k, v in {**TIER1_RUNS, **C2_RUNS}.items() if k != ("dualview_full", "")},
+         ["trm_only vs dualview_full__legacy", "trm_only vs trm_only__legacy_last"]),
+    ],
+    ids=["all_present", "no_trm_only", "no_dualview_full"],
+)
+def test_missing_baseline_skipped(present, expected):
+    """
+    Given c2 results where one baseline has no results in the dataset
+    When wilcoxon_table runs
+    Then only comparisons against that baseline are dropped, without error — a missing
+    dualview_full no longer hides trm_only vs trm_only__legacy_last (replaces the dataset-level skip).
+    """
+    # Act
+    table = wilcoxon_table(_per_user(present), EXP_C2)
+
+    # Assert
+    c2 = list(table.loc[table["family"] == C2_FAMILY, "comparison"])
+    assert c2 == expected
+
+
+@pytest.mark.parametrize("bad_baseline", ["trm-only", "dualview_full__no_cl"], ids=["typo", "tagged"])
+def test_unknown_baseline_name_rejected(bad_baseline):
+    """
+    Given a run whose "baselines" names something that is not an untagged variant of experiments.json
+    When wilcoxon_table runs
+    Then ValueError naming the baseline — otherwise its comparisons would vanish silently and shrink
+    the Holm family (code review EH2).
+    """
+    # Arrange
+    exp = {"variants": VARIANTS, "tiers": {**EXP["tiers"], "c2": {"runs": [
+        {"variant": "trm_only", "tag": "legacy_last", "baselines": [bad_baseline]}]}}}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=bad_baseline):
+        wilcoxon_table(_per_user({**TIER1_RUNS, **C2_RUNS}), exp)
 
 
 def test_tier1_p_holm_stable_when_other_tiers_added():
@@ -506,3 +602,42 @@ def test_collect_skips_run_without_per_user_csv(tmp_path):
     # Assert
     assert "simdcl_single" not in set(runs["variant"])
     assert len(runs) == len(TIER1_RUNS) * len(SEEDS)
+
+
+GOLDEN_SUMMARY_DIR = GOLDEN_DIR / "summary"
+GOLDEN_SUMMARY_CSVS = ("metrics_mean_std.csv", "wilcoxon.csv")
+GOLDEN_RUNS = {("dualview_full", ""): 0.0, ("trm_only", ""): 0.04, ("gnn_only", ""): -0.03,
+               ("simdcl_single", ""): 0.01, ("dualview_full", "no_cl"): -0.01,
+               ("dualview_full", "extra"): 0.02}
+GOLDEN_HR_OFFSET = 0.1
+
+
+def build_golden_results(results_root: Path) -> None:
+    """Fixed synthetic runner output for the summarize golden (P1): Tier 1 (4 variants), one 2a run
+    and one untiered run, 3 seeds each; hr@k differs per seed so the std columns are not all 0."""
+    per_user = _per_user(GOLDEN_RUNS)
+    for (variant, tag, seed), g in per_user.groupby(["variant", "tag", "seed"]):
+        ndcg = g["ndcg@10"].to_numpy()
+        _write_run(results_root, DS, variant, tag, seed, ndcg, hr10=float(ndcg.mean()) + GOLDEN_HR_OFFSET)
+
+
+def test_summary_csvs_byte_identical_to_golden(tmp_path):
+    """
+    Given the fixed synthetic results of build_golden_results and the repo's experiments.json
+    When summary_tables runs and its tables are written with to_csv(index=False)
+    Then metrics_mean_std.csv and wilcoxon.csv equal tests/golden/summary/ byte for byte — p_holm
+    included, since the Holm family size changes every adjusted p-value (phase C2 D5). The golden
+    files were recorded from master code before stats.py changed; re-recording needs a written
+    reason in CHANGELOG.md.
+    """
+    # Arrange
+    results = tmp_path / "results"
+    build_golden_results(results)
+
+    # Act
+    tables = summary_tables(results, load_experiments(), THESIS_CSV)
+
+    # Assert
+    actual = {GOLDEN_SUMMARY_DIR / name: tables[name].to_csv(index=False).encode()
+              for name in GOLDEN_SUMMARY_CSVS}
+    assert actual == golden_files(actual)

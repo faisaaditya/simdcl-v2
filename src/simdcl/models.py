@@ -1,6 +1,8 @@
 """Dual-view model: Transformer (SASRec-style) + SR-GNN (notebook cells 5 and 10).
 
 B4 fixed (T3), B1 fixed (T4).
+Phase C2: cfg.graph_impl / cfg.last_index_impl = "legacy" switch back to the notebook's B1 / B4
+code (simdcl.legacy) for diagnosis runs; the default "fixed" is unchanged.
 Attribute names match the notebook so state_dict keys are identical.
 """
 
@@ -13,6 +15,7 @@ from torch import Tensor
 
 from simdcl.config import Config
 from simdcl.graph import batch_graph
+from simdcl.legacy import legacy_build_session_graph, legacy_last_nonzero
 
 
 def last_nonzero(hidden: Tensor, seq: Tensor) -> Tensor:
@@ -105,6 +108,9 @@ class SimDCLDualView(nn.Module):
         self.variant = cfg.variant
         self.use_trm = cfg.variant != "gnn_only"
         self.use_gnn = cfg.variant in ("dualview_full", "gnn_only")
+        # Every last-index lookup goes through self._last (phase C2 PLAN D12); no RNG use here.
+        self.graph_impl = cfg.graph_impl
+        self._last = legacy_last_nonzero if cfg.last_index_impl == "legacy" else last_nonzero
         # Same creation order as phase A for dualview_full (= RNG init order, PLAN D1).
         self.item_emb = nn.Embedding(n_items, cfg.d_model, padding_idx=0)
         if self.use_trm:
@@ -138,7 +144,7 @@ class SimDCLDualView(nn.Module):
         pad_mask[pad_mask.all(dim=1), -1] = False  # D14: all-PAD rows only, avoids NaN / RuntimeError
         x = self.dropout(x)
         out = self.trm(x, src_key_padding_mask=pad_mask)
-        return last_nonzero(out, seq)
+        return self._last(out, seq)
 
     def forward_trm(self, seq: Tensor) -> Tensor:
         return self.encode_trm_from_emb(self.item_emb(seq), seq)
@@ -148,10 +154,19 @@ class SimDCLDualView(nn.Module):
         (alias, A, nodes) of seq, e.g. from collate_with_graph (phase B T11); None -> batch_graph."""
         if not self.use_gnn:
             raise RuntimeError(f"variant {self.variant} has no GNN branch")
+        if self.graph_impl == "legacy":  # B1 verbatim: graph over positions, no alias (phase C2 spec T2)
+            if graph is not None:
+                raise ValueError("graph_impl='legacy' cannot use a precomputed graph")
+            A = legacy_build_session_graph(seq)
+            return self._last(self.gnn(A, self.item_emb(seq)), seq)
         alias, A, nodes = batch_graph(seq) if graph is None else (t.to(seq.device) for t in graph)
         h = self.gnn(A, self.item_emb(nodes))  # per node
         h_pos = h.gather(1, alias.unsqueeze(-1).expand(-1, -1, h.size(-1)))  # back to positions
-        return last_nonzero(h_pos, seq)
+        return self._last(h_pos, seq)
+
+    def fuse(self, z_trm: Tensor, z_gnn: Tensor) -> Tensor:
+        """The only fusion formula: relu(combine(cat[z_trm, z_gnn])). Concat order is [TRM, GNN]."""
+        return F.relu(self.combine(torch.cat([z_trm, z_gnn], dim=1)))
 
     def forward(self, seq: Tensor, graph=None) -> tuple[Tensor, Tensor | None, Tensor | None]:
         """-> (seq_repr, trm_out or None, gnn_out or None). With one branch, seq_repr is its output.
@@ -162,9 +177,7 @@ class SimDCLDualView(nn.Module):
             return gnn_out, None, gnn_out
         if gnn_out is None:
             return trm_out, trm_out, None
-        combined = torch.cat([trm_out, gnn_out], dim=1)
-        combined = F.relu(self.combine(combined))
-        return combined, trm_out, gnn_out
+        return self.fuse(trm_out, gnn_out), trm_out, gnn_out
 
     def rec_logits(self, seq_repr: Tensor) -> Tensor:
         """Scores for all items; PAD (index 0) is masked to -1e4."""

@@ -425,7 +425,53 @@ def test_per_run_datasets_override():
     assert {s.dataset for s in specs} == {"lfm1b-tracks"}
 
 
-ALL_TIERS = ("1", "2a", "2b", "3")
+C2_RUNS = 18
+C2_RUN_NAMES = ("dualview_full__legacy", "trm_only__legacy_last")
+C2_RUNS_PER_NAME = 9  # 3 datasets x 3 seeds
+
+
+def test_c2_expands_to_18_runs():
+    """
+    Given the repo's configs/experiments.json
+    When tier c2 is expanded
+    Then 9 dualview_full__legacy runs, then 9 trm_only__legacy_last runs, each over the three
+    datasets and seeds, with the legacy overrides (phase C2 PLAN D3).
+    """
+    # Act
+    specs = expand_tier(load_experiments(), "c2")
+
+    # Assert
+    names = [f"{s.variant}__{s.tag}" for s in specs]
+    assert len(specs) == C2_RUNS
+    assert names == [C2_RUN_NAMES[0]] * C2_RUNS_PER_NAME + [C2_RUN_NAMES[1]] * C2_RUNS_PER_NAME
+    assert {s.dataset for s in specs} == ALL_DATASETS
+    assert {s.seed for s in specs} == TIER_SEEDS
+    assert specs[0].overrides == {"graph_impl": "legacy", "last_index_impl": "legacy"}
+    assert specs[-1].overrides == {"last_index_impl": "legacy"}
+
+
+C2_DECLARED_BASELINES = [
+    ("dualview_full", "legacy", ["trm_only", "dualview_full"]),
+    ("trm_only", "legacy_last", ["trm_only"]),
+]
+
+
+def test_c2_runs_declare_their_baselines():
+    """
+    Given the repo's configs/experiments.json
+    When the c2 runs' "baselines" are read
+    Then dualview_full__legacy lists trm_only then dualview_full and trm_only__legacy_last lists
+    trm_only — the reviewed per-run comparisons (PLAN D5) are pinned, since the stats tests use a
+    synthetic experiments dict (code review T5).
+    """
+    # Act
+    runs = load_experiments()["tiers"]["c2"]["runs"]
+
+    # Assert
+    assert [(r["variant"], r["tag"], r["baselines"]) for r in runs] == C2_DECLARED_BASELINES
+
+
+ALL_TIERS = ("1", "2a", "2b", "3", "c2")
 
 
 def test_all_specs_pass_config_validation():
@@ -442,7 +488,7 @@ def test_all_specs_pass_config_validation():
     configs = [build_config(s, exp) for t in ALL_TIERS for s in expand_tier(exp, t)]
 
     # Assert
-    assert len(configs) == TIER1_RUNS + sum(SUBTIER_RUNS.values())
+    assert len(configs) == TIER1_RUNS + sum(SUBTIER_RUNS.values()) + C2_RUNS
 
 
 def test_variant_tag_unique_across_tiers():
@@ -510,6 +556,22 @@ def test_run_experiment_tier_dry_run_subprocess(tmp_path):
     assert len(lines) == TIER1_RUNS + 1
 
 
+def test_run_experiment_c2_dry_run_subprocess(tmp_path):
+    """
+    Given the CLI with --tier c2 --dry-run, started outside the repo
+    When it runs
+    Then it exits 0 and its last line is "tier c2: 18 runs", without training.
+    """
+    # Act
+    result = subprocess.run([sys.executable, str(RUN_EXPERIMENT), "--tier", "c2", "--dry-run"], cwd=tmp_path,
+                            capture_output=True, text=True)
+
+    # Assert
+    lines = result.stdout.splitlines()
+    assert result.returncode == EXIT_OK, result.stderr
+    assert lines[-1] == f"tier c2: {C2_RUNS} runs"
+
+
 STDERR_LINE = "UserWarning: injected warning on stderr"
 CRASH = "injected training crash"
 
@@ -566,3 +628,26 @@ def test_crashed_run_restores_streams_and_reruns_clean(repo, results_root, base,
     out = run_dir(_spec(), results_root)
     assert len(list(out.parent.glob(f"{out.name}.incomplete-*"))) == 1
     assert len(_runs(results_root)) == 1
+
+
+PHASE_C2_KEYS = ("graph_impl", "last_index_impl")
+
+
+def test_old_config_without_impl_keys_is_skipped(repo, results_root, base, exp):
+    """
+    Given a finished run whose config.json predates phase C2 (no graph_impl / last_index_impl)
+    When run_one is called again for the same spec
+    Then it is skipped, not refused — from_json fills the missing keys with their defaults, so
+    finished Tier 1 runs are neither rejected nor rerun (G8, phase C2 D11).
+    """
+    # Arrange
+    run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+    config_path = run_dir(_spec(), results_root) / "config.json"
+    old_config = {k: v for k, v in json.loads(config_path.read_text()).items() if k not in PHASE_C2_KEYS}
+    config_path.write_text(json.dumps(old_config, indent=2, sort_keys=True) + "\n")
+
+    # Act
+    status = run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+
+    # Assert
+    assert status == "skipped"

@@ -2,6 +2,7 @@
 
 Defaults = Tabel 4.2 of the thesis = notebook cells 3/16 (PLAN D6).
 Phase B: `variant` and `cl_schedule` (defaults = phase A), validated in `__post_init__`.
+Phase C2: `graph_impl` and `last_index_impl` ("fixed" = v2, "legacy" = notebook B1/B4), same validation.
 """
 
 import json
@@ -11,6 +12,8 @@ from pathlib import Path
 
 VARIANTS = ("dualview_full", "trm_only", "gnn_only", "simdcl_single")
 CL_SCHEDULES = ("decay", "legacy_rise")
+GRAPH_IMPLS = ("fixed", "legacy")  # phase C2: B1 session graph
+LAST_INDEX_IMPLS = ("fixed", "legacy")  # phase C2: B4 last_nonzero
 VARIANTS_WITHOUT_GNN = ("trm_only", "simdcl_single")
 VARIANTS_WITHOUT_TRM = ("gnn_only",)
 VARIANTS_WITHOUT_CL = ("trm_only", "gnn_only")
@@ -63,6 +66,8 @@ class Config:
     variant: str = "dualview_full"  # phase B: model variant (PLAN D1/D3)
     cl_schedule: str = "decay"  # phase B: "decay" (B5 fix, default) or "legacy_rise" (notebook)
     loader_workers: int = 0  # phase B T11: > 0 builds the seq graph in DataLoader workers
+    graph_impl: str = "fixed"  # phase C2: "legacy" = notebook session graph without alias (B1)
+    last_index_impl: str = "fixed"  # phase C2: "legacy" = notebook last_nonzero (B4), both branches
 
     def __post_init__(self):
         _validate(self)
@@ -98,8 +103,18 @@ def _validate(cfg: "Config") -> None:
         raise ValueError(f"Unknown variant {cfg.variant!r}; allowed: {VARIANTS}")
     if cfg.cl_schedule not in CL_SCHEDULES:
         raise ValueError(f"Unknown cl_schedule {cfg.cl_schedule!r}; allowed: {CL_SCHEDULES}")
+    if cfg.graph_impl not in GRAPH_IMPLS:
+        raise ValueError(f"Unknown graph_impl {cfg.graph_impl!r}; allowed: {GRAPH_IMPLS}")
+    if cfg.last_index_impl not in LAST_INDEX_IMPLS:
+        raise ValueError(f"Unknown last_index_impl {cfg.last_index_impl!r}; allowed: {LAST_INDEX_IMPLS}")
     if cfg.loader_workers < 0:
         raise ValueError(f"loader_workers must be >= 0 (got {cfg.loader_workers})")
+    if cfg.graph_impl == "legacy" and cfg.loader_workers > 0:
+        raise ValueError(f"graph_impl='legacy' needs loader_workers=0: workers build the fixed graph "
+                         f"(got loader_workers={cfg.loader_workers})")
+    if cfg.graph_impl == "legacy" and cfg.variant in VARIANTS_WITHOUT_GNN:
+        raise ValueError(f"variant {cfg.variant} has no GNN branch: graph_impl must be 'fixed' "
+                         f"(got {cfg.graph_impl!r})")
     if cfg.variant in VARIANTS_WITHOUT_GNN and cfg.lambda_gnn != 0:
         raise ValueError(f"variant {cfg.variant} has no GNN branch: lambda_gnn must be 0 "
                          f"(got {cfg.lambda_gnn})")

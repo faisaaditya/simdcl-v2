@@ -1,6 +1,7 @@
 """Config: frozen dataclass + JSON (S6, PLAN D2/D6)."""
 
 import json
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -213,3 +214,93 @@ def test_loader_workers_default_zero_and_negative_rejected():
     assert Config().loader_workers == 0
     with pytest.raises(ValueError, match="loader_workers"):
         Config(loader_workers=NEGATIVE_WORKERS)
+
+
+FIXED_IMPL = "fixed"
+LEGACY_IMPL = "legacy"
+IMPL_FIELDS = ("graph_impl", "last_index_impl")
+
+
+def test_impl_keys_default_fixed():
+    """
+    Given the default Config
+    When it is built
+    Then graph_impl and last_index_impl are "fixed": the B1/B4 fixes stay the default, the legacy
+    (notebook) behavior is opt-in only (phase C2 P2).
+    """
+    # Act
+    cfg = Config()
+
+    # Assert
+    assert (cfg.graph_impl, cfg.last_index_impl) == (FIXED_IMPL, FIXED_IMPL)
+
+
+UNKNOWN_IMPL = "bogus"
+
+
+@pytest.mark.parametrize("field", IMPL_FIELDS)
+def test_unknown_impl_rejected(field):
+    # Act / Assert
+    with pytest.raises(ValueError, match=f"{field}.*{FIXED_IMPL}.*{LEGACY_IMPL}"):
+        Config(**{field: UNKNOWN_IMPL})
+
+
+TRM_ONLY = {"variant": "trm_only", "cl_weight": 0, "lambda_gnn": 0}
+NO_GNN_PRESETS = {"trm_only": TRM_ONLY, "simdcl_single": SIMDCL_SINGLE}
+
+
+@pytest.mark.parametrize("variant", list(NO_GNN_PRESETS))
+def test_graph_impl_legacy_rejected_without_gnn(variant):
+    """
+    Given a variant without a GNN branch (trm_only, simdcl_single)
+    When Config is built with graph_impl="legacy"
+    Then ValueError names the variant and graph_impl — the flag would have no effect, so
+    config.json would record a graph the model never built (phase C2 D6).
+    """
+    # Act / Assert
+    with pytest.raises(ValueError, match=f"{variant}.*graph_impl"):
+        Config(**NO_GNN_PRESETS[variant], graph_impl=LEGACY_IMPL)
+
+
+LEGACY_WORKERS = 2
+
+
+def test_graph_impl_legacy_rejected_with_loader_workers():
+    """
+    Given graph_impl="legacy" and loader_workers > 0
+    When Config is built
+    Then ValueError names both fields — DataLoader workers precompute the fixed graph, so the
+    legacy flag would be silently ignored (phase C2 D6).
+    """
+    # Act / Assert
+    with pytest.raises(ValueError, match="graph_impl.*loader_workers"):
+        Config(graph_impl=LEGACY_IMPL, loader_workers=LEGACY_WORKERS)
+
+
+def test_last_index_impl_legacy_allowed_for_trm_only():
+    """
+    Given the trm_only preset
+    When Config is built with last_index_impl="legacy"
+    Then it is valid — B4 lives in the TRM branch too, which tier c2 trm_only__legacy_last
+    measures (phase C2 D3).
+    """
+    # Act
+    cfg = Config(**TRM_ONLY, last_index_impl=LEGACY_IMPL)
+
+    # Assert
+    assert cfg.last_index_impl == LEGACY_IMPL
+
+
+def test_base_json_has_every_config_field():
+    """
+    Given configs/base.json
+    When its keys are compared with the Config fields
+    Then they are the same set — from_json fills a missing key with its default, so
+    test_base_json_matches_defaults alone cannot notice a field that base.json lacks
+    (phase C2 D17).
+    """
+    # Act
+    keys = set(json.loads(BASE_JSON.read_text()))
+
+    # Assert
+    assert keys == {f.name for f in fields(Config)}

@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from simdcl.config import Config
+from simdcl.data import leave_last_2_split, load_interactions
 from simdcl.evaluate import BLOCKED_SCORE, evaluate_fullsort
 
 N_ITEMS = 20
@@ -158,3 +159,71 @@ def test_empty_split_returns_zero(tiny_cfg):
     assert all(res.hr[k] == 0.0 and res.ndcg[k] == 0.0 for k in tiny_cfg.topks)
     assert res.per_user.empty
     assert list(res.per_user.columns) == expected_columns
+
+
+@pytest.fixture
+def split_with_history(inter_file):
+    """(test_df, full history) as run_training evaluates the test split."""
+    train_df, val_df, test_df = leave_last_2_split(load_interactions(inter_file))
+    return test_df, pd.concat([train_df, val_df, test_df]).reset_index(drop=True)
+
+
+def _assert_same_result(a, b):
+    assert a.hr == b.hr
+    assert a.ndcg == b.ndcg
+    pd.testing.assert_frame_equal(a.per_user, b.per_user)
+
+
+def test_repr_fn_none_matches_default(tiny_model, tiny_cfg, split_with_history):
+    """
+    Given tiny_model and the test split of the synthetic data
+    When evaluated without repr_fn and with repr_fn=None
+    Then hr, ndcg and per_user are identical — the new argument leaves the default protocol alone.
+    """
+    # Arrange
+    test_df, history = split_with_history
+
+    # Act
+    default = evaluate_fullsort(tiny_model, test_df, history, tiny_cfg, CPU)
+    explicit_none = evaluate_fullsort(tiny_model, test_df, history, tiny_cfg, CPU, repr_fn=None)
+
+    # Assert
+    _assert_same_result(default, explicit_none)
+
+
+def test_repr_fn_identity_forward_matches(tiny_model, tiny_cfg, split_with_history):
+    """
+    Given repr_fn returning the model's own forward()[0]
+    When the test split is evaluated
+    Then the result is identical to the default — branch_eval's fused mode reproduces test.json.
+    """
+    # Arrange
+    test_df, history = split_with_history
+
+    # Act
+    default = evaluate_fullsort(tiny_model, test_df, history, tiny_cfg, CPU)
+    identity = evaluate_fullsort(tiny_model, test_df, history, tiny_cfg, CPU,
+                                 repr_fn=lambda model, seq: model.forward(seq)[0])
+
+    # Assert
+    _assert_same_result(default, identity)
+
+
+def test_repr_fn_output_used_for_scoring(tiny_model, tiny_cfg, split_with_history):
+    """
+    Given repr_fn returning the negated forward()[0]
+    When the test split is evaluated
+    Then hr, ndcg and per_user differ from the default — the scores come from repr_fn's output.
+    """
+    # Arrange
+    test_df, history = split_with_history
+
+    # Act
+    default = evaluate_fullsort(tiny_model, test_df, history, tiny_cfg, CPU)
+    negated = evaluate_fullsort(tiny_model, test_df, history, tiny_cfg, CPU,
+                                repr_fn=lambda model, seq: -model.forward(seq)[0])
+
+    # Assert
+    assert negated.hr != default.hr
+    assert negated.ndcg != default.ndcg
+    assert not negated.per_user.equals(default.per_user)

@@ -1,18 +1,28 @@
 """Phase C2 branch_eval: per-branch representations and statistics (PLAN D13, D14)."""
 
+import importlib.util
+import json
 import math
+import subprocess
+import sys
+from pathlib import Path
 
 import pandas as pd
 import pytest
 import torch
 
 from simdcl.branch_eval import (
+    BRANCH_EVAL_COLUMNS,
+    MODES,
     branch_repr,
     check_concat_order,
     combine_weight_norms,
+    evaluate_run,
+    find_runs,
     representation_stats,
 )
 from simdcl.models import SimDCLDualView
+from simdcl.train import run_training
 
 N_ITEMS = 41  # tiny_model: 40 items + PAD
 D_MODEL = 16  # tiny_cfg.d_model
@@ -133,6 +143,15 @@ def _set_block_weights(model, trm_value=TRM_BLOCK_VALUE, gnn_value=GNN_BLOCK_VAL
         model.combine.bias.zero_()
 
 
+def _set_identity_blocks(model, gnn_scale=GNN_BLOCK_VALUE):
+    """combine.weight = [I | gnn_scale · I], bias 0: block outputs are z_trm and gnn_scale · z_gnn,
+    so contrib_* are non-zero (all-ones blocks would sum the zero-mean LayerNorm output to ~0)."""
+    eye = torch.eye(D_MODEL)
+    with torch.no_grad():
+        model.combine.weight.copy_(torch.cat([eye, gnn_scale * eye], dim=1))
+        model.combine.bias.zero_()
+
+
 def test_combine_weight_norms_manual(tiny_model):
     """
     Given combine weights set to 1 in the TRM block and 2 in the GNN block (d x d each)
@@ -172,14 +191,15 @@ def _stats_frames(histories):
 
 def test_representation_stats_manual(tiny_model, tiny_cfg):
     """
-    Given distinct combine blocks (identical blocks would make the concat-order check fail falsely)
-    and four test users, one with a single interaction
+    Given combine blocks [I | 2I] (distinct, or the concat-order check fails falsely) and four test
+    users, one with a single interaction
     When representation_stats
     Then norm_*, cos_trm_gnn and contrib_* (block output norms without bias) are the means over the
-    three users that have an input, computed by hand from forward's branch outputs.
+    three users that have an input, computed by hand from forward's branch outputs; with these
+    blocks contrib_trm = norm_trm and contrib_gnn = 2 · norm_gnn.
     """
     # Arrange
-    _set_block_weights(tiny_model)
+    _set_identity_blocks(tiny_model)
     tiny_model.eval()
     split, history = _stats_frames(STATS_HISTORIES)
     with torch.no_grad():
@@ -200,6 +220,8 @@ def test_representation_stats_manual(tiny_model, tiny_cfg):
     assert set(stats) == STATS_KEYS
     assert all(math.isfinite(v) for v in stats.values())
     assert stats == pytest.approx(expected, abs=ATOL)
+    assert stats["contrib_trm"] == pytest.approx(stats["norm_trm"], abs=ATOL)
+    assert stats["contrib_gnn"] == pytest.approx(GNN_BLOCK_VALUE * stats["norm_gnn"], abs=ATOL)
 
 
 def test_concat_order_check_passes_on_real_model(tiny_model):
@@ -235,3 +257,241 @@ def test_concat_order_assertion_fires(tiny_model, tiny_cfg, monkeypatch, stat_fu
     # Act / Assert
     with pytest.raises(AssertionError, match="combine concat order changed"):
         STAT_FUNCTIONS[stat_function](tiny_model, tiny_cfg)
+
+
+TINY_DATASET = "tiny"
+LEGACY_OVERRIDES = {"graph_impl": "legacy", "last_index_impl": "legacy"}
+REPRODUCE_TOL = 1e-6
+
+
+def _train_run(cfg, inter_file, results_root, run_name="dualview_full", dataset=TINY_DATASET):
+    """A finished tiny CPU run at <results_root>/<dataset>/<run_name>/seed<cfg.seed>."""
+    out = results_root / dataset / run_name / f"seed{cfg.seed}"
+    run_training(cfg, inter_file, out, CPU)
+    return out
+
+
+def _row(rows, mode):
+    return next(r for r in rows if r["mode"] == mode)
+
+
+@pytest.mark.parametrize("overrides", [{}, LEGACY_OVERRIDES], ids=["default", "legacy"])
+def test_evaluate_run_fused_reproduces_test_json(tiny_cfg, inter_file, tmp_path, overrides):
+    """
+    Given a finished tiny CPU run (default or legacy graph + last index)
+    When evaluate_run reloads its config.json and best.pt
+    Then the fused row's hr@k / ndcg@k equal the run's test.json within 1e-6 — branch_eval
+    scores with the exact protocol and model that produced the reported numbers (PLAN D10).
+    """
+    # Arrange
+    run_dir = _train_run(tiny_cfg.with_overrides(**overrides), inter_file, tmp_path / "results")
+    test = json.loads((run_dir / "test.json").read_text())
+
+    # Act
+    fused = _row(evaluate_run(run_dir, inter_file, CPU), "fused")
+
+    # Assert
+    for k in tiny_cfg.topks:
+        assert fused[f"hr@{k}"] == pytest.approx(test["hr"][str(k)], abs=REPRODUCE_TOL)
+        assert fused[f"ndcg@{k}"] == pytest.approx(test["ndcg"][str(k)], abs=REPRODUCE_TOL)
+
+
+STAT_COLUMNS = ["norm_trm", "norm_gnn", "cos_trm_gnn", "w_combine_trm", "w_combine_gnn",
+                "contrib_trm", "contrib_gnn"]
+
+
+def test_evaluate_run_rows_complete(tiny_cfg, inter_file, tmp_path):
+    """
+    Given a finished tiny dualview_full run
+    When evaluate_run
+    Then one row per mode with exactly BRANCH_EVAL_COLUMNS, keyed by the run dir, and finite
+    statistics — the CSV has no gaps to misread.
+    """
+    # Arrange
+    run_dir = _train_run(tiny_cfg, inter_file, tmp_path / "results")
+
+    # Act
+    table = pd.DataFrame(evaluate_run(run_dir, inter_file, CPU))
+
+    # Assert
+    assert list(table.columns) == BRANCH_EVAL_COLUMNS
+    assert list(table["mode"]) == list(MODES)
+    assert set(table["dataset"]) == {TINY_DATASET}
+    assert set(table["variant"]) == {"dualview_full"}
+    assert set(table["tag"]) == {""}
+    assert set(table["seed"]) == {tiny_cfg.seed}
+    assert table[STAT_COLUMNS].map(math.isfinite).all().all()
+
+
+def test_evaluate_run_rejects_trm_only_run(tiny_cfg, inter_file, tmp_path):
+    """
+    Given a finished trm_only run (no GNN branch, no combine layer)
+    When evaluate_run
+    Then ValueError naming the variant — there is no branch to zero or isolate.
+    """
+    # Arrange
+    cfg = tiny_cfg.with_overrides(**SINGLE_BRANCH_OVERRIDES["trm_only"])
+    run_dir = _train_run(cfg, inter_file, tmp_path / "results", run_name="trm_only")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="trm_only"):
+        evaluate_run(run_dir, inter_file, CPU)
+
+
+TAMPER_OFFSET = 0.5
+
+
+def test_evaluate_run_warns_when_fused_deviates_from_test_json(tiny_cfg, inter_file, tmp_path):
+    """
+    Given a finished run whose test.json hr@10 was shifted by 0.5
+    When evaluate_run
+    Then a UserWarning names the deviation and the rows are still returned — on GPU, eval is not
+    bit-reproducible, so a mismatch is reported, not fatal (PLAN D10).
+    """
+    # Arrange
+    run_dir = _train_run(tiny_cfg, inter_file, tmp_path / "results")
+    test_path = run_dir / "test.json"
+    test = json.loads(test_path.read_text())
+    test["hr"]["10"] += TAMPER_OFFSET
+    test_path.write_text(json.dumps(test))
+
+    # Act
+    with pytest.warns(UserWarning, match="fused deviates from test.json"):
+        rows = evaluate_run(run_dir, inter_file, CPU)
+
+    # Assert
+    assert len(rows) == len(MODES)
+
+
+COMPLETE_FILES = ("test.json", "best.pt", "config.json")
+WANTED_RUNS = ["dualview_full", "dualview_full__no_cl"]
+
+
+def _touch_run(root, rel, files=COMPLETE_FILES):
+    run = root / rel
+    run.mkdir(parents=True)
+    for name in files:
+        (run / name).write_text("")
+    return run
+
+
+def test_find_runs_filters(tmp_path):
+    """
+    Given a results tree with complete seeds, a seed without best.pt, a run name outside the list,
+    an interrupted seed42.incomplete-* dir and a dataset outside the filter
+    When find_runs for two run names and one dataset
+    Then only the complete seeds of those runs in that dataset are returned, sorted.
+    """
+    # Arrange
+    expected = [
+        _touch_run(tmp_path, "steam/dualview_full/seed42"),
+        _touch_run(tmp_path, "steam/dualview_full/seed43"),
+        _touch_run(tmp_path, "steam/dualview_full__no_cl/seed42"),
+    ]
+    _touch_run(tmp_path, "steam/dualview_full/seed44", files=("test.json", "config.json"))  # no best.pt
+    _touch_run(tmp_path, "steam/trm_only/seed42")  # not requested
+    _touch_run(tmp_path, "steam/dualview_full/seed45.incomplete-20261209-120000")
+    _touch_run(tmp_path, "ml-1m/dualview_full/seed42")  # dataset filtered out
+
+    # Act
+    found = find_runs(tmp_path, WANTED_RUNS, datasets=["steam"])
+
+    # Assert
+    assert found == expected
+
+
+BRANCH_EVAL_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "branch_eval.py"
+EXIT_OK = 0
+
+
+def test_branch_eval_help_subprocess(tmp_path):
+    """
+    Given the venv interpreter and a CWD outside the repo
+    When scripts/branch_eval.py --help runs
+    Then it exits 0 and lists --data — the script puts src/ on sys.path itself.
+    """
+    # Act
+    result = subprocess.run([sys.executable, str(BRANCH_EVAL_SCRIPT), "--help"], cwd=tmp_path,
+                            capture_output=True, text=True)
+
+    # Assert
+    assert result.returncode == EXIT_OK, result.stderr
+    assert "--data" in result.stdout
+
+
+@pytest.fixture
+def branch_eval_cli():
+    """scripts/branch_eval.py loaded as a module, so main(argv) runs in-process."""
+    spec = importlib.util.spec_from_file_location("branch_eval_cli", BRANCH_EVAL_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_branch_eval_cli_writes_csv(tiny_cfg, inter_file, tmp_path, branch_eval_cli):
+    """
+    Given one finished tiny dualview_full run under <tmp>/results
+    When main(["--results", <tmp>/results, "--data", inter_file, "--device", "cpu"])
+    Then summary/branch_eval.csv has one row per mode and exactly BRANCH_EVAL_COLUMNS.
+    """
+    # Arrange
+    results = tmp_path / "results"
+    _train_run(tiny_cfg, inter_file, results)
+
+    # Act
+    branch_eval_cli.main(["--results", str(results), "--data", str(inter_file), "--device", "cpu"])
+
+    # Assert
+    table = pd.read_csv(results / "summary" / "branch_eval.csv", keep_default_na=False)
+    assert list(table.columns) == BRANCH_EVAL_COLUMNS
+    assert list(table["mode"]) == list(MODES)
+
+
+def test_branch_eval_data_rejected_for_multiple_datasets(tmp_path, inter_file, branch_eval_cli):
+    """
+    Given finished dualview_full runs in two datasets
+    When main gets --data (one file for every run)
+    Then SystemExit naming both datasets and no summary file — one data file cannot serve two
+    datasets, and scoring with the wrong items would silently produce garbage.
+    """
+    # Arrange
+    results = tmp_path / "results"
+    _touch_run(results, "steam/dualview_full/seed42")
+    _touch_run(results, "ml-1m/dualview_full/seed42")
+
+    # Act
+    with pytest.raises(SystemExit) as exc_info:
+        branch_eval_cli.main(["--results", str(results), "--data", str(inter_file), "--device", "cpu"])
+
+    # Assert
+    assert "ml-1m" in str(exc_info.value) and "steam" in str(exc_info.value)
+    assert not (results / "summary").exists()
+
+
+OLD_CSV_CONTENT = "dataset,mode\nsteam,fused\n"
+UNKNOWN_RUN = "no_such_run"
+
+
+def test_branch_eval_no_runs_found_exits_nonzero_keeps_csv(tmp_path, branch_eval_cli):
+    """
+    Given a results tree with an existing summary/branch_eval.csv and no run matching the filters
+    When main runs with --runs / --datasets that match nothing
+    Then SystemExit with a non-zero code naming the --runs and --datasets used, and the old CSV is
+    byte-identical — a typo in a filter must not wipe earlier results with an empty table.
+    """
+    # Arrange
+    results = tmp_path / "results"
+    _touch_run(results, "steam/dualview_full/seed42")
+    old_csv = results / "summary" / "branch_eval.csv"
+    old_csv.parent.mkdir(parents=True)
+    old_csv.write_text(OLD_CSV_CONTENT)
+
+    # Act
+    with pytest.raises(SystemExit) as exc_info:
+        branch_eval_cli.main(["--results", str(results), "--runs", UNKNOWN_RUN,
+                              "--datasets", "steam", "--device", "cpu"])
+
+    # Assert
+    assert exc_info.value.code not in (0, None)
+    assert UNKNOWN_RUN in str(exc_info.value.code) and "steam" in str(exc_info.value.code)
+    assert old_csv.read_text() == OLD_CSV_CONTENT

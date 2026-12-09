@@ -1,7 +1,8 @@
 """Summary statistics over runner results (phase B PLAN T8, D8, D9, D12).
 
-Per-user NDCG@10 is averaged over seeds, then dualview_full (no tag) is compared with every other
-(variant, tag) of the same dataset by a paired Wilcoxon signed-rank test.
+Per-user NDCG@10 is averaged over seeds, then each (variant, tag) is compared with its baselines
+(default dualview_full, no tag; per run via "baselines" in experiments.json, phase C2 PLAN D5) in
+the same dataset by a paired Wilcoxon signed-rank test.
 """
 
 import json
@@ -13,6 +14,7 @@ import pandas as pd
 from scipy import stats as sps
 
 BASE_VARIANT = "dualview_full"
+DEFAULT_BASELINES = (BASE_VARIANT,)  # runs without "baselines" in experiments.json
 WILCOXON_METRIC = "ndcg@10"
 WILCOXON_COLUMNS = ["family", "dataset", "comparison", "stat", "p", "p_holm", "n_users", "n_nonzero",
                     "median_diff", "mean_diff", "rank_biserial", "frac_pos", "frac_neg", "frac_zero",
@@ -67,8 +69,10 @@ def holm(pvals) -> np.ndarray:
 
 
 def _tier_lookup(exp: dict) -> dict:
-    """(variant, tag) -> (tier, mode) from configs/experiments.json; no tag = ""."""
-    return {(run["variant"], run.get("tag") or ""): (tier, run.get("mode", "train"))
+    """(variant, tag) -> (tier, mode, baselines) from configs/experiments.json; no tag = "";
+    baselines = the run's "baselines" (untagged variants), default (dualview_full,)."""
+    return {(run["variant"], run.get("tag") or ""):
+            (tier, run.get("mode", "train"), tuple(run.get("baselines", DEFAULT_BASELINES)))
             for tier, spec in exp["tiers"].items() for run in spec["runs"]}
 
 
@@ -77,7 +81,9 @@ def _run_name(variant: str, tag: str) -> str:
 
 
 def wilcoxon_table(per_user: pd.DataFrame, exp: dict) -> pd.DataFrame:
-    """D8: per dataset, dualview_full (no tag) vs every other (variant, tag) on per-user NDCG@10;
+    """D8: per dataset, each baseline b of a run vs that run on per-user NDCG@10 ("b vs run");
+    baselines come from the run's "baselines" (default dualview_full), and a baseline with no
+    results in the dataset is skipped for that comparison only (phase C2 PLAN D5).
     Holm per family (dataset, tier of the comparison run); runs in no tier get family
     <dataset>/untiered; eval-only runs are excluded. Each pair is averaged over the seeds present
     in BOTH runs only (an interrupted tier must not pair a 3-seed mean with a 1-seed one);
@@ -86,20 +92,19 @@ def wilcoxon_table(per_user: pd.DataFrame, exp: dict) -> pd.DataFrame:
     rows = []
     for dataset, ds in per_user.groupby("dataset", sort=True):
         runs = {key: g for key, g in ds.groupby(["variant", "tag"], sort=True)}
-        if (BASE_VARIANT, "") not in runs:
-            continue
-        base = runs[(BASE_VARIANT, "")]
         for (variant, tag), other in runs.items():
-            if (variant, tag) == (BASE_VARIANT, ""):
-                continue
-            tier, mode = lookup.get((variant, tag), ("untiered", "train"))
+            tier, mode, baselines = lookup.get((variant, tag), ("untiered", "train", DEFAULT_BASELINES))
             if mode == "eval_only":  # same checkpoint, other evaluation protocol: not a paired test
                 continue
-            shared = set(base["seed"]) & set(other["seed"])
-            res = paired_wilcoxon(_seed_mean(base, shared), _seed_mean(other, shared))
-            rows.append({"family": f"{dataset}/{tier}", "dataset": dataset,
-                         "comparison": f"{BASE_VARIANT} vs {_run_name(variant, tag)}", **res,
-                         "n_seeds_base": base["seed"].nunique(), "n_seeds_other": other["seed"].nunique()})
+            for b in baselines:
+                if (variant, tag) == (b, "") or (b, "") not in runs:  # itself, or baseline has no results
+                    continue
+                base = runs[(b, "")]
+                shared = set(base["seed"]) & set(other["seed"])
+                res = paired_wilcoxon(_seed_mean(base, shared), _seed_mean(other, shared))
+                rows.append({"family": f"{dataset}/{tier}", "dataset": dataset,
+                             "comparison": f"{b} vs {_run_name(variant, tag)}", **res,
+                             "n_seeds_base": base["seed"].nunique(), "n_seeds_other": other["seed"].nunique()})
     table = pd.DataFrame(rows, columns=[c for c in WILCOXON_COLUMNS if c != "p_holm"])
     table["p_holm"] = np.nan
     for _, idx in table.groupby("family").groups.items():

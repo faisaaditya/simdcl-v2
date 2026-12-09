@@ -154,6 +154,81 @@ TIER1_RUNS = {("dualview_full", ""): 0.0, ("trm_only", ""): -0.05, ("gnn_only", 
 TIER2A_RUNS = {("dualview_full", "no_cl"): -0.01}
 
 
+EXP_C2 = {"tiers": {**EXP["tiers"], "c2": {"runs": [
+    {"variant": "dualview_full", "tag": "legacy", "baselines": ["trm_only", "dualview_full"]},
+    {"variant": "trm_only", "tag": "legacy_last", "baselines": ["trm_only"]},
+]}}}
+C2_RUNS = {("dualview_full", "legacy"): -0.03, ("trm_only", "legacy_last"): -0.06}
+C2_FAMILY = f"{DS}/c2"
+EXPECTED_C2_COMPARISONS = [
+    "trm_only vs dualview_full__legacy",
+    "dualview_full vs dualview_full__legacy",
+    "trm_only vs trm_only__legacy_last",
+]
+
+
+def test_c2_comparisons_per_run_baselines():
+    """
+    Given Tier 1 results plus dualview_full__legacy and trm_only__legacy_last
+    When wilcoxon_table reads each run's baselines from experiments.json
+    Then the c2 family holds exactly the three baseline comparisons, in baseline order — legacy
+    dualview is compared with trm_only and with the fixed dualview_full, legacy trm_only only with
+    trm_only (phase C2 PLAN D5).
+    """
+    # Act
+    table = wilcoxon_table(_per_user({**TIER1_RUNS, **C2_RUNS}), EXP_C2)
+
+    # Assert
+    c2 = table[table["family"] == C2_FAMILY]
+    assert list(c2["comparison"]) == EXPECTED_C2_COMPARISONS
+
+
+def test_c2_holm_family_size_three():
+    """
+    Given Tier 1 and c2 results
+    When wilcoxon_table runs
+    Then the c2 rows' p_holm is Holm over exactly those three p-values, and the Tier 1 rows equal a
+    table without c2 — per-run baselines add comparisons to the c2 family only.
+    """
+    # Arrange
+    tier1_only = wilcoxon_table(_per_user(TIER1_RUNS), EXP_C2)
+
+    # Act
+    table = wilcoxon_table(_per_user({**TIER1_RUNS, **C2_RUNS}), EXP_C2)
+
+    # Assert
+    c2 = table[table["family"] == C2_FAMILY]
+    assert len(c2) == len(EXPECTED_C2_COMPARISONS)
+    np.testing.assert_array_equal(c2["p_holm"].to_numpy(), holm(c2["p"]))
+    pd.testing.assert_frame_equal(table[table["family"] == f"{DS}/1"].reset_index(drop=True), tier1_only)
+
+
+@pytest.mark.parametrize(
+    ("present", "expected"),
+    [
+        ({**TIER1_RUNS, **C2_RUNS}, EXPECTED_C2_COMPARISONS),
+        ({k: v for k, v in {**TIER1_RUNS, **C2_RUNS}.items() if k != ("trm_only", "")},
+         ["dualview_full vs dualview_full__legacy"]),
+        ({k: v for k, v in {**TIER1_RUNS, **C2_RUNS}.items() if k != ("dualview_full", "")},
+         ["trm_only vs dualview_full__legacy", "trm_only vs trm_only__legacy_last"]),
+    ],
+    ids=["all_present", "no_trm_only", "no_dualview_full"],
+)
+def test_missing_baseline_skipped(present, expected):
+    """
+    Given c2 results where one baseline has no results in the dataset
+    When wilcoxon_table runs
+    Then only comparisons against that baseline are dropped, without error — a missing
+    dualview_full no longer hides trm_only vs trm_only__legacy_last (replaces the dataset-level skip).
+    """
+    # Act
+    table = wilcoxon_table(_per_user(present), EXP_C2)
+
+    # Assert
+    c2 = list(table.loc[table["family"] == C2_FAMILY, "comparison"])
+    assert c2 == expected
+
+
 def test_tier1_p_holm_stable_when_other_tiers_added():
     """
     Given Tier 1 results for one dataset

@@ -425,7 +425,32 @@ def test_per_run_datasets_override():
     assert {s.dataset for s in specs} == {"lfm1b-tracks"}
 
 
-ALL_TIERS = ("1", "2a", "2b", "3")
+C2_RUNS = 18
+C2_RUN_NAMES = ("dualview_full__legacy", "trm_only__legacy_last")
+C2_RUNS_PER_NAME = 9  # 3 datasets x 3 seeds
+
+
+def test_c2_expands_to_18_runs():
+    """
+    Given the repo's configs/experiments.json
+    When tier c2 is expanded
+    Then 9 dualview_full__legacy runs, then 9 trm_only__legacy_last runs, each over the three
+    datasets and seeds, with the legacy overrides (phase C2 PLAN D3).
+    """
+    # Act
+    specs = expand_tier(load_experiments(), "c2")
+
+    # Assert
+    names = [f"{s.variant}__{s.tag}" for s in specs]
+    assert len(specs) == C2_RUNS
+    assert names == [C2_RUN_NAMES[0]] * C2_RUNS_PER_NAME + [C2_RUN_NAMES[1]] * C2_RUNS_PER_NAME
+    assert {s.dataset for s in specs} == ALL_DATASETS
+    assert {s.seed for s in specs} == TIER_SEEDS
+    assert specs[0].overrides == {"graph_impl": "legacy", "last_index_impl": "legacy"}
+    assert specs[-1].overrides == {"last_index_impl": "legacy"}
+
+
+ALL_TIERS = ("1", "2a", "2b", "3", "c2")
 
 
 def test_all_specs_pass_config_validation():
@@ -442,7 +467,7 @@ def test_all_specs_pass_config_validation():
     configs = [build_config(s, exp) for t in ALL_TIERS for s in expand_tier(exp, t)]
 
     # Assert
-    assert len(configs) == TIER1_RUNS + sum(SUBTIER_RUNS.values())
+    assert len(configs) == TIER1_RUNS + sum(SUBTIER_RUNS.values()) + C2_RUNS
 
 
 def test_variant_tag_unique_across_tiers():
@@ -508,6 +533,22 @@ def test_run_experiment_tier_dry_run_subprocess(tmp_path):
     assert result.returncode == EXIT_OK, result.stderr
     assert lines[-1] == f"tier 1: {TIER1_RUNS} runs"
     assert len(lines) == TIER1_RUNS + 1
+
+
+def test_run_experiment_c2_dry_run_subprocess(tmp_path):
+    """
+    Given the CLI with --tier c2 --dry-run, started outside the repo
+    When it runs
+    Then it exits 0 and its last line is "tier c2: 18 runs", without training.
+    """
+    # Act
+    result = subprocess.run([sys.executable, str(RUN_EXPERIMENT), "--tier", "c2", "--dry-run"], cwd=tmp_path,
+                            capture_output=True, text=True)
+
+    # Assert
+    lines = result.stdout.splitlines()
+    assert result.returncode == EXIT_OK, result.stderr
+    assert lines[-1] == f"tier c2: {C2_RUNS} runs"
 
 
 STDERR_LINE = "UserWarning: injected warning on stderr"

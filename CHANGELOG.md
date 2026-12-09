@@ -8,6 +8,44 @@ entry states the decision it relies on.
 
 ## [Unreleased]
 
+### Phase C2: branch diagnosis tools (2026-12-09)
+
+Plan decisions D1–D17 are in the local phase C2 plan; how to read the outputs, the spec corrections and
+the backlog are in `docs/RESULTS-NOTES.md`. **Default behavior is unchanged**: the golden tests
+(`tests/test_golden.py`, the Tier 1 variant goldens and the summarize CSVs) pass without re-recording.
+
+- **Spec corrections** (`SPEC-PHASE-C2.md`): fusion is `relu(combine(cat[z_trm, z_gnn]))`, not a fixed
+  0.5/0.5 mix, and `lambda_trm` / `lambda_gnn` are CL loss weights only, so H2 is reworded; spec T3
+  (fusion) is dropped from this phase; tier c2 has 18 runs, not 27; baselines are per run, not per tier.
+- **New config keys** `graph_impl` and `last_index_impl` (`"fixed"` | `"legacy"`, default `"fixed"`).
+  `"legacy"` reproduces the notebook's B1 (session graph without alias) / B4 (`mask.sum − 1` last index,
+  in both branches) verbatim from `src/simdcl/legacy.py`; the D14 all-PAD guard is kept.
+  `graph_impl = "legacy"` is rejected for variants without a GNN and with `loader_workers > 0`.
+  Old `config.json` files without the keys load with the defaults, so finished runs are still skipped
+  by the runner (G8, regression test).
+- `configs/base.json` now lists every `Config` field (`loader_workers: 0`, `graph_impl`,
+  `last_index_impl` added), guarded by a test. No behavior change: the values are the defaults.
+- `SimDCLDualView.fuse(z_trm, z_gnn)` is the single fusion formula, used by `forward`; all last-index
+  lookups go through `self._last`. Outputs and `state_dict` are unchanged.
+- `evaluate_fullsort(..., repr_fn=None)`: optional representation override; input construction moved to
+  `_eval_sequences` with identical behavior.
+- **`simdcl.branch_eval` + `scripts/branch_eval.py`:** eval-only scoring of finished `dualview_full` runs
+  per mode (`fused`, `zero_gnn`, `zero_trm`, `trm_direct`, `gnn_direct`) plus representation norms,
+  cosine, combine weight norms and per-branch contributions → `<results>/summary/branch_eval.csv`.
+  Run dirs are only read. `--data` is refused for runs from several datasets; an empty selection exits
+  non-zero without overwriting an existing CSV.
+- **Per-run baselines in `summarize`:** a run in `configs/experiments.json` may list `"baselines"`
+  (default `["dualview_full"]`); `wilcoxon.csv` then has one row per "baseline vs run". A baseline
+  without results in a dataset now skips only its own comparisons (before: the whole dataset was skipped
+  when `dualview_full` was missing). Holm families stay (dataset, tier); no new columns.
+- **Tier c2** (priority 5, 18 runs): `dualview_full__legacy` (both flags legacy; baselines `trm_only`,
+  `dualview_full`) and `trm_only__legacy_last` (`last_index_impl = "legacy"`; baseline `trm_only`).
+- `profile_epoch` raises `ValueError` for `graph_impl = "legacy"` (it only times `batch_graph`).
+- Tests: golden files for the summarize CSVs and for the Tier 1 variants `trm_only`, `gnn_only`,
+  `simdcl_single` (recorded from master before `src/` changed; record mode refuses to overwrite).
+- **Decision:** `no_cl` 9/9 finished, not significant against `dualview_full` on any dataset; the rest of
+  Tier 2a and all of Tier 2b are not run (numbers in `docs/RESULTS-NOTES.md` §6).
+
 ### Measurements and decisions (phase B, 2026-12-05)
 
 - **Profiling** (`docs/ENVIRONMENT.md` → Profiling; ml-1m, `dualview_full`, 200 batches, GPU,

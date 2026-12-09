@@ -1,0 +1,188 @@
+# Catatan hasil fase C2: diagnosis kontribusi cabang GNN dan fusi
+
+Spec: `SPEC-PHASE-C2.md`. Rujukan "spec T0–T4" menunjuk tugas di spec itu; "D<n>" menunjuk keputusan
+plan fase C2 (lokal, tidak di repo), yang ringkasannya ada di bawah dan di `CHANGELOG.md`.
+
+## 1. Koreksi spec
+
+- **Premis H2 salah.** SPEC §1 mengasumsikan fusi berbobot tetap 0,5/0,5. Di kode (v2
+  `SimDCLDualView.fuse`, notebook sel 10 `SimDCLPaper.forward`) fusinya adalah
+  `relu(combine(cat[z_trm, z_gnn]))` dengan `combine = nn.Linear(2d, d)` yang dilatih. `lambda_trm` /
+  `lambda_gnn` hanya bobot loss CL (bagian 2), bukan bobot fusi.
+- **H2 dirumuskan ulang:** "pada fusi concat+Linear, cabang GNN yang lemah menurunkan kinerja — baik
+  lewat lapisan combine maupun lewat interferensi saat training bersama".
+- **Spec T3 (fusi) dihapus dari fase ini.** Bentuk fusi (fuse82 / gated / weighted) diputuskan setelah
+  titik henti A, dari hasil spec T1 (bagian 5 dan 6).
+- **Mode spec T1 diganti** agar cocok dengan fusi concat: `fused`, `zero_gnn`, `zero_trm`, `trm_direct`,
+  `gnn_direct` (bagian 4).
+- **Tier c2 = 18 run, bukan 27:** `dualview_full__legacy` (9) lalu `trm_only__legacy_last` (9), 3 dataset ×
+  3 seed. `run_experiment.py --tier c2 --dry-run` mencetak `tier c2: 18 runs` (SPEC §6 menyebut 27).
+- **Baseline per run, bukan per tier** (spec T4 meminta opsi baseline per tier): setiap run di
+  `configs/experiments.json` boleh memuat `"baselines"` (default `["dualview_full"]`).
+  `dualview_full__legacy` dibandingkan dengan `trm_only` dan `dualview_full`; `trm_only__legacy_last`
+  hanya dengan `trm_only`. Famili Holm tetap `(dataset, tier)`, jadi famili `<dataset>/c2` berisi tiga
+  perbandingan dan p_holm tier lain tidak berubah. Baseline yang belum punya hasil di suatu dataset
+  hanya melewatkan perbandingan terhadap baseline itu.
+
+## 2. Semantik lambda (spec T0)
+
+1. `lambda_trm` / `lambda_gnn` hanya bobot loss CL:
+   `loss = rec_loss + lambda_cl · (lambda_trm · cl_loss_trm + lambda_gnn · cl_loss_gnn)`
+   (v2 `Trainer.train_step`; notebook sel 14, `cfg.get('lambda_trm', LAMBDA_TRM) * cl_loss_trm + ...`).
+2. Fusi = `relu(combine(cat[z_trm, z_gnn]))` di v2 maupun notebook; tidak ada fusi 0,5/0,5.
+3. Jumlah parameter ditentukan oleh `variant`, bukan lambda. Selisih `dualview_full` − `trm_only` =
+   392.320 − 338.496 = 53.824 = GNN 45.568 (`w_ih` 24.576 + `w_hh` 12.288 + bias 384 + dua edge linear
+   8.320) + `combine` 8.256.
+4. Lambda 0 tidak mematikan cabang. Sejak fase B D4 hanya komputasi loss CL cabang itu yang dilewati;
+   pada `dualview_full` cabang GNN tetap ada di forward, di `combine`, dan di loss rekomendasi.
+   - **Cek duplikat Tier 2b:** `cl_trm_only` (λ 1/0, 392.320 param) ≠ `simdcl_single` (338.496 param,
+     tanpa cabang GNN); `cl_gnn_only` (λ 0/1) tidak punya padanan karena `gnn_only` mewajibkan
+     `cl_weight = 0`. **Tidak ada duplikat.**
+   - Di notebook, ablation `cl_trm_only` / `cl_gnn_only` dikomentari (sel 20), jadi skripsi tidak punya
+     angka pembanding untuk keduanya.
+
+## 3. Flag legacy (spec T2)
+
+Dua key `Config` baru, default `"fixed"` (perilaku v2, golden test tidak berubah):
+
+| Key | `"legacy"` berarti | Berlaku di |
+|---|---|---|
+| `graph_impl` | B1: graph sesi notebook (`_cached_graph`, sel 10) — matriks `A [L, 2L]` tanpa alias; baris A diindeks node, tetapi GNN dijalankan pada `item_emb(seq)` per posisi | `forward_gnn` |
+| `last_index_impl` | B4: `last_nonzero` notebook (sel 5, duplikat identik di sel 8) — indeks `mask.sum(1) − 1`, salah untuk sesi left-padded yang lebih pendek dari `seq_len` dan untuk sesi berlubang | cabang TRM (`forward_trm`, `encode_trm_from_emb`, termasuk jalur GOAA) dan cabang GNN |
+
+legacy = B1 + B4 verbatim dari notebook; guard D14 untuk baris all-PAD dipertahankan (bukan bagian dari B1/B4).
+
+- Kode ada di `src/simdcl/legacy.py`; test membandingkannya dengan fungsi yang diambil langsung dari
+  `legacy/fullcodeskripso.ipynb` (berdasarkan nama, via `ast`), jadi port tidak bisa diam-diam menyimpang.
+- **Validasi (D6):** `graph_impl = "legacy"` ditolak untuk varian tanpa GNN (`trm_only`, `simdcl_single`)
+  dan bersama `loader_workers > 0` (worker loader menghitung graph fixed, sehingga legacy akan diabaikan
+  tanpa pesan). `last_index_impl = "legacy"` boleh untuk semua varian.
+- `profile_epoch` menolak `graph_impl = "legacy"`, karena profiler hanya mengukur `batch_graph` dan
+  waktu graph legacy akan tercatat sebagai forward.
+- Flag tidak menambah parameter dan tidak menggeser urutan RNG inisialisasi, jadi checkpoint dapat
+  dimuat lintas flag.
+
+## 4. Cara membaca branch_eval (spec T1)
+
+`scripts/branch_eval.py` memuat `config.json` + `best.pt` setiap run `dualview_*` yang selesai, lalu
+mengevaluasi split test dengan protokol full-sort yang sama persis dengan training (`evaluate_fullsort`
+dengan `repr_fn`). Keluaran: `<results>/summary/branch_eval.csv`, satu baris per (run, mode). Tidak ada
+training dan dir run tidak diubah.
+
+### Mode (kolom `hr@k`, `ndcg@k`)
+
+| Mode | Representasi yang diberi skor | Dibaca sebagai |
+|---|---|---|
+| `fused` | `forward()[0]` = `fuse(z_trm, z_gnn)` | Harus = `test.json` run itu (CPU: ±1e-6; GPU: peringatan bila > 1e-6, D10). Pemeriksaan kewarasan. |
+| `zero_gnn` | `fuse(z_trm, 0)` | Penurunan `fused` → `zero_gnn` = seberapa model terlatih **bergantung** pada masukan GNN. |
+| `zero_trm` | `fuse(0, z_gnn)` | Idem untuk TRM. |
+| `trm_direct` | `z_trm` langsung, tanpa `combine` | Apakah ruang representasi TRM sendiri masih cocok dengan embedding item. |
+| `gnn_direct` | `z_gnn` langsung, tanpa `combine` | Idem untuk GNN. |
+
+Catatan pembacaan:
+
+- `zero_*` mengganti satu masukan `combine` dengan nol, sementara bias dan bobot lain tetap. Ini masukan
+  yang tidak pernah dilihat `combine` saat training, jadi penurunannya mengukur ketergantungan, bukan
+  kualitas cabang yang tersisa secara mandiri.
+- `*_direct` memberi skor representasi cabang terhadap embedding item yang dilatih untuk keluaran fusi.
+  Keluaran fusi melewati ReLU (non-negatif), representasi cabang tidak. Karena itu `trm_direct` dari
+  model dual tidak setara dengan `trm_only` yang dilatih sendiri: `trm_direct` rendah belum berarti cabang
+  TRM rusak. Pembanding yang adil untuk "apakah cabang TRM sehat" tetap `trm_only` vs `fused`, ditambah
+  pola `zero_gnn`.
+- Kegunaan cabang dibaca dari mode-mode ini (penurunan HR/NDCG saat cabang dihapus atau diisolasi),
+  **bukan** dari statistik di bawah.
+
+### Statistik (sama di setiap baris mode satu run; rata-rata atas user test yang punya target)
+
+| Kolom | Definisi | Cara membaca |
+|---|---|---|
+| `norm_trm`, `norm_gnn` | rata-rata `‖z‖` | Dipengaruhi skala. `norm_trm ≈ √d` karena keluaran encoder melewati LayerNorm (√16 = 4 di data tiny; ≈ 8 di run nyata dengan d = 64); keluaran GNN tidak dinormalisasi. **Jangan dibandingkan langsung sebagai "kepentingan".** |
+| `cos_trm_gnn` | rata-rata cosine(`z_trm`, `z_gnn`) | Seberapa searah kedua representasi; ≈ 0 berarti informasinya berbeda arah, bukan berarti salah satunya tidak berguna. |
+| `w_combine_trm`, `w_combine_gnn` | norma Frobenius `W[:, :d]` dan `W[:, d:]` dari `combine` | Besar bobot saja, tanpa skala masukan; kurang bermakna dibanding `contrib_*`. |
+| `contrib_trm`, `contrib_gnn` | rata-rata `‖W[:, :d] · z_trm‖` dan `‖W[:, d:] · z_gnn‖` (tanpa bias) | Besar masukan efektif tiap cabang ke `combine`. Skala sudah termasuk: selisih skala bukan pengganggu bagi `contrib_*`, melainkan bagian dari yang diukur. Tetapi `contrib_*` mengukur **besaran, bukan kegunaan**: cabang dengan kontribusi besar bisa saja menambah derau. Kegunaan dibaca dari `zero_*` dan `*_direct`. |
+
+Urutan concat `[z_trm, z_gnn]` diperiksa saat runtime sebelum `W` dipotong menjadi blok TRM / GNN; bila
+urutan berubah, `branch_eval` berhenti dengan `AssertionError("combine concat order changed ...")`
+daripada diam-diam menukar kolom.
+
+### Membaca `trm_only__legacy_last` vs `trm_only` (Wilcoxon famili `<dataset>/c2`)
+
+- **≈ (tidak signifikan):** B4 tidak berpengaruh di TRM pada data ini. Efek yang terlihat pada
+  `dualview_full__legacy` lalu berasal dari jalur GNN (B1, dan B4 di cabang GNN).
+- **Berbeda (signifikan):** B4 juga mengubah TRM, sehingga selisih skripsi vs v2 sebagian berasal dari
+  cabang TRM, bukan hanya dari GNN.
+- B4 hanya bekerja pada sesi yang lebih pendek dari `seq_len` (left-padded) atau berlubang. Pada sesi
+  penuh kedua implementasi identik. Besar efeknya bergantung pada proporsi sesi pendek di tiap dataset.
+
+### Membaca `dualview_full__legacy` (H1, SPEC §5)
+
+- ≈ `trm_only` dan ≈ angka skripsi → H1 didukung: keunggulan skripsi berasal dari GNN yang praktis tidak aktif.
+- ≈ `dualview_full` → H1 ditolak; selisih skripsi vs v2 berasal dari hal lain (protokol, data).
+
+## 5. Hasil spec T1
+
+*Diisi setelah titik henti A.* Belum ada angka: `results/` hanya ada di working tree utama dan
+`branch_eval` dijalankan setelah merge.
+
+`branch_eval` adalah **job GPU**: jangan jalankan bersamaan dengan loop eksperimen atau job GPU lain
+(CLAUDE.md). Dari working tree utama setelah merge:
+
+```bash
+cd ~/AI-ENGINEERING/projects/simdcl-v2 && source ~/venvs/ai/bin/activate
+(
+pgrep -f "scripts/run_experiment.py" && { echo "Ada loop eksperimen jalan — tunggu dulu"; exit 1; }
+python scripts/branch_eval.py --runs dualview_full dualview_full__no_cl --device cuda
+)
+# setelah c2/legacy selesai:
+(
+pgrep -f "scripts/run_experiment.py" && { echo "Ada loop eksperimen jalan — tunggu dulu"; exit 1; }
+python scripts/branch_eval.py --runs dualview_full dualview_full__no_cl dualview_full__legacy --device cuda
+)
+```
+
+Subshell `( ... )` membuat `exit 1` hanya menghentikan blok itu, bukan terminal interaktif. Tanpa run yang
+cocok, script keluar dengan kode ≠ 0 dan tidak menimpa `branch_eval.csv` lama. Opsi `--data PATH` hanya
+diterima bila semua run yang dipilih berasal dari satu dataset (pilih dengan `--datasets`).
+
+## 6. Backlog dan keputusan
+
+### Keputusan (2026-12-09)
+
+- **`no_cl` selesai 9/9.** `dualview_full` vs `dualview_full__no_cl` tidak signifikan di ketiga dataset
+  (lfm1b p = 0,078, r = −0,08; ml-1m p = 0,70, r = −0,01; steam p = 0,23, r = −0,06); `no_cl` sedikit
+  lebih baik.
+- **Sisa Tier 2a dan seluruh Tier 2b tidak dijalankan**: keduanya mengablasi detail komponen CL yang
+  secara keseluruhan tidak berefek.
+- Selisih `dualview_full` vs `trm_only` tetap ada tanpa CL, sehingga fokus fase C2 adalah GNN/fusi.
+
+### Backlog fase C
+
+Analisis dan model:
+
+- **Keputusan fusi setelah titik henti A** (fuse82 / gated / weighted), berdasarkan hasil spec T1
+  (bagian 5) dan, setelah titik henti B, hasil c2/legacy.
+- **Probe cabang:** latih ulang hanya kepala skor di atas `z_trm` / `z_gnn` yang dibekukan (encoder dan
+  embedding tidak diubah). Ini uji kualitas cabang yang lebih andal daripada `trm_direct` / `gnn_direct`,
+  yang memberi skor representasi cabang terhadap embedding item yang dilatih untuk keluaran fusi
+  (bagian 4).
+- **Wilcoxon `trm_only` vs `simdcl_single`** (efek CL di arsitektur TRM; belum pernah diuji, baru
+  dibandingkan lewat mean ± std). Rekomendasi: famili analitis terpisah, mis. `<dataset>/1x`, dengan
+  Holm sendiri, supaya p_holm Tier 1 yang sudah dilaporkan tidak berubah. **Jangan** lewat `"baselines"`
+  di Tier 1: itu menambah perbandingan ke famili `<dataset>/1`. Catatan implementasi: lookup tier
+  memakai `(variant, tag)` dan setiap pasangan hanya boleh ada di satu tier
+  (`test_variant_tag_unique_across_tiers`), jadi famili `1x` perlu didefinisikan sebagai daftar pasangan
+  perbandingan (mis. blok terpisah di `experiments.json`), bukan dengan mendaftarkan ulang
+  `simdcl_single` sebagai run tier lain.
+- **GOAA dalam fp32** (dari fase B: fp16 autocast membuat 3,8–3,9% elemen gradien GOAA menjadi nol):
+  ukur sebelum/sesudah.
+
+Infrastruktur dan operasional:
+
+- **Bottleneck CPU:** utilisasi GPU < 30%; profiling fase B: graph building 17,6% + data loading 18,2%
+  per langkah. Precompute / cache session graph per sesi (bukan per batch) untuk menguranginya; ukur
+  `epoch_time` sebelum/sesudah dan jaga golden test.
+- **Risiko fork deadlock bila `loader_workers > 0`** (fase B): pada run panjang, waspadai baris log epoch
+  yang tidak muncul jauh melewati `epoch_time` normal; fallback `loader_workers = 0` (default).
+- **`train.log` kosong** (temuan fase C): progres run hanya tercatat di `metrics.csv`. Periksa tee
+  stdout ke `train.log` pada run lewat `run_experiment.py`.
+- **Pemulihan pengaturan Windows** (sleep, pause update) setelah semua eksperimen selesai.

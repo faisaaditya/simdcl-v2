@@ -21,6 +21,9 @@ from simdcl.branch_eval import (
     find_runs,
     representation_stats,
 )
+from simdcl.config import Config
+from simdcl.data import leave_last_2_split, load_interactions
+from simdcl.evaluate import evaluate_fullsort
 from simdcl.models import SimDCLDualView
 from simdcl.train import run_training
 
@@ -143,13 +146,17 @@ def _set_block_weights(model, trm_value=TRM_BLOCK_VALUE, gnn_value=GNN_BLOCK_VAL
         model.combine.bias.zero_()
 
 
-def _set_identity_blocks(model, gnn_scale=GNN_BLOCK_VALUE):
-    """combine.weight = [I | gnn_scale · I], bias 0: block outputs are z_trm and gnn_scale · z_gnn,
-    so contrib_* are non-zero (all-ones blocks would sum the zero-mean LayerNorm output to ~0)."""
-    eye = torch.eye(D_MODEL)
+RANDOM_BLOCKS_SEED = 1
+NONZERO_BIAS = 0.5
+
+
+def _set_random_blocks(model):
+    """combine.weight = random non-symmetric blocks (local generator), bias 0.5: contrib_* must use
+    the right block, transpose it and ignore the bias, which identity / zero-bias blocks cannot show."""
+    gen = torch.Generator().manual_seed(RANDOM_BLOCKS_SEED)
     with torch.no_grad():
-        model.combine.weight.copy_(torch.cat([eye, gnn_scale * eye], dim=1))
-        model.combine.bias.zero_()
+        model.combine.weight.copy_(torch.randn(model.combine.weight.shape, generator=gen))
+        model.combine.bias.fill_(NONZERO_BIAS)
 
 
 def test_combine_weight_norms_manual(tiny_model):
@@ -191,15 +198,15 @@ def _stats_frames(histories):
 
 def test_representation_stats_manual(tiny_model, tiny_cfg):
     """
-    Given combine blocks [I | 2I] (distinct, or the concat-order check fails falsely) and four test
-    users, one with a single interaction
+    Given random non-symmetric combine blocks with a non-zero bias, four test users (one with a single
+    interaction) and eval_batch_users = 1 (four batches, one of them without an input)
     When representation_stats
     Then norm_*, cos_trm_gnn and contrib_* (block output norms without bias) are the means over the
-    three users that have an input, computed by hand from forward's branch outputs; with these
-    blocks contrib_trm = norm_trm and contrib_gnn = 2 · norm_gnn.
+    three users that have an input, computed by hand from forward's branch outputs (code review T4).
     """
     # Arrange
-    _set_identity_blocks(tiny_model)
+    _set_random_blocks(tiny_model)
+    cfg = tiny_cfg.with_overrides(eval_batch_users=1)
     tiny_model.eval()
     split, history = _stats_frames(STATS_HISTORIES)
     with torch.no_grad():
@@ -214,14 +221,12 @@ def test_representation_stats_manual(tiny_model, tiny_cfg):
         }
 
     # Act
-    stats = representation_stats(tiny_model, split, history, tiny_cfg, CPU)
+    stats = representation_stats(tiny_model, split, history, cfg, CPU)
 
     # Assert
     assert set(stats) == STATS_KEYS
     assert all(math.isfinite(v) for v in stats.values())
     assert stats == pytest.approx(expected, abs=ATOL)
-    assert stats["contrib_trm"] == pytest.approx(stats["norm_trm"], abs=ATOL)
-    assert stats["contrib_gnn"] == pytest.approx(GNN_BLOCK_VALUE * stats["norm_gnn"], abs=ATOL)
 
 
 def test_concat_order_check_passes_on_real_model(tiny_model):
@@ -495,3 +500,206 @@ def test_branch_eval_no_runs_found_exits_nonzero_keeps_csv(tmp_path, branch_eval
     assert exc_info.value.code not in (0, None)
     assert UNKNOWN_RUN in str(exc_info.value.code) and "steam" in str(exc_info.value.code)
     assert old_csv.read_text() == OLD_CSV_CONTENT
+
+
+def _reload_independently(run_dir, inter_file):
+    """(model, test_df, full history) rebuilt without evaluate_run's own loading code."""
+    cfg = Config.from_json(run_dir / "config.json")
+    df = load_interactions(inter_file)
+    train_df, val_df, test_df = leave_last_2_split(df)
+    model = SimDCLDualView(n_items=int(df["item_idx"].max() + 1), cfg=cfg)
+    model.load_state_dict(torch.load(run_dir / "best.pt", map_location=CPU, weights_only=True))
+    return model, cfg, test_df, pd.concat([train_df, val_df, test_df]).reset_index(drop=True)
+
+
+def test_evaluate_run_mode_rows_match_branch_repr(tiny_cfg, inter_file, tmp_path):
+    """
+    Given a finished tiny dualview_full run
+    When evaluate_run scores every mode
+    Then each row's hr@k / ndcg@k equal an independent evaluate_fullsort with that mode's
+    branch_repr, and the five modes give five different ndcg@10 — a dropped or mis-bound repr_fn
+    would silently turn every row into fused (code review T1).
+    """
+    # Arrange
+    run_dir = _train_run(tiny_cfg, inter_file, tmp_path / "results")
+    model, cfg, test_df, history = _reload_independently(run_dir, inter_file)
+
+    # Act
+    rows = {r["mode"]: r for r in evaluate_run(run_dir, inter_file, CPU)}
+
+    # Assert
+    for mode in MODES:
+        expected = evaluate_fullsort(model, test_df, history, cfg, CPU,
+                                     repr_fn=lambda m, seq, mode=mode: branch_repr(m, seq, mode))
+        for k in cfg.topks:
+            assert rows[mode][f"hr@{k}"] == pytest.approx(expected.hr[k], abs=REPRODUCE_TOL)
+            assert rows[mode][f"ndcg@{k}"] == pytest.approx(expected.ndcg[k], abs=REPRODUCE_TOL)
+    # the tiny CPU run gives five distinct ndcg@10 (deterministic); a fixture change could create a tie
+    assert len({rows[mode]["ndcg@10"] for mode in MODES}) == len(MODES)
+
+
+TF32_SIZED_NOISE = 1e-4  # relative error of TF32 matmuls on GPU
+PARTIAL_SWAP_WEIGHT = 0.1
+
+
+def test_concat_order_tolerates_small_noise(tiny_model, monkeypatch):
+    """
+    Given fuse with a TF32-sized relative error (x (1 + 1e-4))
+    When check_concat_order probes it
+    Then it passes — the check is relative so real GPU runs are not rejected (PLAN D14).
+    """
+    # Arrange
+    real_fuse = tiny_model.fuse
+    monkeypatch.setattr(tiny_model, "fuse", lambda z_trm, z_gnn: real_fuse(z_trm, z_gnn) * (1 + TF32_SIZED_NOISE))
+
+    # Act / Assert
+    check_concat_order(tiny_model)
+
+
+def test_concat_order_fires_on_partial_mix(tiny_model, monkeypatch):
+    """
+    Given fuse returning 0.9 x the correct order + 0.1 x the swapped order
+    When check_concat_order probes it
+    Then AssertionError — the 0.01 threshold catches a partial swap, not only an exact one
+    (code review T3).
+    """
+    # Arrange
+    real_fuse = tiny_model.fuse
+
+    def mixed_fuse(z_trm, z_gnn):
+        return (1 - PARTIAL_SWAP_WEIGHT) * real_fuse(z_trm, z_gnn) + PARTIAL_SWAP_WEIGHT * real_fuse(z_gnn, z_trm)
+
+    monkeypatch.setattr(tiny_model, "fuse", mixed_fuse)
+
+    # Act / Assert
+    with pytest.raises(AssertionError, match="combine concat order changed"):
+        check_concat_order(tiny_model)
+
+
+TAGGED_RUN = "dualview_full__no_cl"
+
+
+def test_evaluate_run_keys_tagged_run(tiny_cfg, inter_file, tmp_path):
+    """
+    Given a finished run in a tagged dir dualview_full__no_cl (as at stop point A)
+    When evaluate_run
+    Then every row has variant dualview_full and tag no_cl — the run name is split at "__", so the
+    CSV rows join the summarize tables (code review T7).
+    """
+    # Arrange
+    run_dir = _train_run(tiny_cfg, inter_file, tmp_path / "results", run_name=TAGGED_RUN)
+
+    # Act
+    table = pd.DataFrame(evaluate_run(run_dir, inter_file, CPU))
+
+    # Assert
+    assert set(table["variant"]) == {"dualview_full"}
+    assert set(table["tag"]) == {"no_cl"}
+
+
+def test_branch_eval_cli_resolves_dataset_path_without_data(tiny_cfg, inter_file, tmp_path, branch_eval_cli,
+                                                             monkeypatch):
+    """
+    Given runs dualview_full and dualview_full__no_cl and no --data
+    When main runs with the default --runs (the stop point A command)
+    Then each run's data file comes from experiments.json via dataset_path and the CSV has one row per
+    mode per run, keyed by tag (code review T6).
+    """
+    # Arrange
+    results = tmp_path / "results"
+    _train_run(tiny_cfg, inter_file, results)
+    _train_run(tiny_cfg, inter_file, results, run_name=TAGGED_RUN)
+    monkeypatch.setattr(branch_eval_cli, "load_experiments", lambda: {"datasets": {TINY_DATASET: str(inter_file)}})
+
+    # Act
+    branch_eval_cli.main(["--results", str(results), "--device", "cpu"])
+
+    # Assert
+    table = pd.read_csv(results / "summary" / "branch_eval.csv", keep_default_na=False)
+    assert len(table) == 2 * len(MODES)
+    assert sorted(set(table["tag"])) == ["", "no_cl"]
+
+
+OTHER_TOPKS = (5, 10)
+
+
+def test_evaluate_run_rejects_topks_outside_csv_schema(tiny_cfg, inter_file, tmp_path):
+    """
+    Given a finished run whose config.json has topks (5, 10)
+    When evaluate_run
+    Then ValueError naming the run and its topks before any scoring — branch_eval.csv has fixed
+    hr/ndcg@5/10/20 columns (code review CQ2).
+    """
+    # Arrange
+    run_dir = _train_run(tiny_cfg.with_overrides(topks=OTHER_TOPKS), inter_file, tmp_path / "results")
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=r"topks") as exc_info:
+        evaluate_run(run_dir, inter_file, CPU)
+    assert str(run_dir) in str(exc_info.value)
+
+
+BAD_DATASET = "zz"
+UNKNOWN_CONFIG_KEY = "no_such_field"
+
+
+@pytest.mark.parametrize("problem", ["single_branch", "missing_config", "unreadable_config", "unknown_dataset",
+                                     "missing_data_file"])
+def test_branch_eval_preflight_rejects_bad_run_before_gpu_loop(tiny_cfg, inter_file, tmp_path, branch_eval_cli,
+                                                               monkeypatch, problem):
+    """
+    Given one good finished run and one bad run that sorts after it
+    When main runs without --data
+    Then SystemExit naming the bad run dir before any run is scored, and no CSV — a mistake in one
+    run must not cost the whole GPU batch (code review EH1).
+    """
+    # Arrange
+    results = tmp_path / "results"
+    _train_run(tiny_cfg, inter_file, results)
+    bad = _touch_run(results, f"{BAD_DATASET}/dualview_full/seed42", files=("test.json", "best.pt"))
+    datasets = {TINY_DATASET: str(inter_file), BAD_DATASET: str(inter_file)}
+    if problem not in ("missing_config", "unreadable_config"):
+        bad_cfg = tiny_cfg.with_overrides(**SINGLE_BRANCH_OVERRIDES["trm_only"]) if problem == "single_branch" else tiny_cfg
+        bad_cfg.to_json(bad / "config.json")
+    if problem == "unreadable_config":
+        (bad / "config.json").write_text(json.dumps({UNKNOWN_CONFIG_KEY: 1}))
+    if problem == "unknown_dataset":
+        del datasets[BAD_DATASET]
+    if problem == "missing_data_file":
+        datasets[BAD_DATASET] = str(tmp_path / "absent.inter")
+    monkeypatch.setattr(branch_eval_cli, "load_experiments", lambda: {"datasets": datasets})
+
+    # Act
+    with pytest.raises(SystemExit) as exc_info:
+        branch_eval_cli.main(["--results", str(results), "--device", "cpu"])
+
+    # Assert
+    assert str(bad) in str(exc_info.value.code)
+    assert not (results / "summary" / "branch_eval.csv").exists()
+
+
+SMALL_DATA_USERS = 6
+
+
+def test_branch_eval_names_run_when_scoring_fails(tiny_cfg, inter_file, tmp_path, branch_eval_cli):
+    """
+    Given a finished run and --data pointing at a file with fewer items (checkpoint shapes mismatch)
+    When main runs
+    Then RuntimeError naming the run dir and the data file, with the original error kept as __cause__
+    and no CSV — errors are wrapped with context, never swallowed (code review EH1).
+    """
+    # Arrange
+    results = tmp_path / "results"
+    run_dir = _train_run(tiny_cfg, inter_file, results)
+    lines = inter_file.read_text().splitlines()
+    small = tmp_path / "small.inter"
+    small.write_text("\n".join([lines[0]] + [l for l in lines[1:] if int(l.split("\t")[0][1:]) < SMALL_DATA_USERS]) + "\n")
+
+    # Act
+    with pytest.raises(RuntimeError) as exc_info:
+        branch_eval_cli.main(["--results", str(results), "--data", str(small), "--device", "cpu"])
+
+    # Assert
+    assert str(run_dir) in str(exc_info.value) and str(small) in str(exc_info.value)
+    assert exc_info.value.__cause__ is not None
+    assert not (results / "summary" / "branch_eval.csv").exists()

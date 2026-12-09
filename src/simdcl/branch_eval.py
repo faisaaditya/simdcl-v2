@@ -20,6 +20,7 @@ from simdcl.train import _prepare, set_seed
 
 MODES = ("fused", "zero_gnn", "zero_trm", "trm_direct", "gnn_direct")
 FUSED_REPRODUCE_TOL = 1e-6  # PLAN D10: warn above this, do not fail
+CSV_TOPKS = (5, 10, 20)  # hr@k / ndcg@k columns of BRANCH_EVAL_COLUMNS
 BRANCH_EVAL_COLUMNS = ["dataset", "variant", "tag", "seed", "mode", "hr@5", "hr@10", "hr@20",
                        "ndcg@5", "ndcg@10", "ndcg@20", "norm_trm", "norm_gnn", "cos_trm_gnn",
                        "w_combine_trm", "w_combine_gnn", "contrib_trm", "contrib_gnn"]
@@ -117,6 +118,24 @@ def _run_key(run_dir: Path) -> dict:
             "seed": int(RUN_DIR_PATTERN.fullmatch(run_dir.name)[1])}
 
 
+def check_run(run_dir) -> Config:
+    """Cheap checks on a finished run before any scoring -> its Config. ValueError naming run_dir
+    when config.json is missing or unreadable, the variant has one branch, or cfg.topks does not
+    match the CSV columns (code review EH1, CQ2)."""
+    run_dir = Path(run_dir)
+    if not (run_dir / "config.json").is_file():
+        raise ValueError(f"{run_dir}: config.json not found")
+    try:
+        cfg = Config.from_json(run_dir / "config.json")
+    except ValueError as e:
+        raise ValueError(f"{run_dir}: {e}") from e
+    if cfg.variant != "dualview_full":
+        raise ValueError(f"{run_dir}: variant {cfg.variant} has one branch; branch_eval needs dualview_full")
+    if tuple(cfg.topks) != CSV_TOPKS:
+        raise ValueError(f"{run_dir}: topks {tuple(cfg.topks)} do not match the branch_eval.csv columns {CSV_TOPKS}")
+    return cfg
+
+
 def evaluate_run(run_dir, data_path, device: torch.device, modes=MODES) -> list[dict]:
     """Score a finished run's best.pt once per mode on its test split -> one row per mode.
 
@@ -124,9 +143,7 @@ def evaluate_run(run_dir, data_path, device: torch.device, modes=MODES) -> list[
     nothing is written to run_dir. A fused result more than 1e-6 from test.json only warns
     (GPU eval is not bit-reproducible, PLAN D10)."""
     run_dir = Path(run_dir)
-    cfg = Config.from_json(run_dir / "config.json")
-    if cfg.variant != "dualview_full":
-        raise ValueError(f"{run_dir}: variant {cfg.variant} has one branch; branch_eval needs dualview_full")
+    cfg = check_run(run_dir)
     set_seed(cfg.seed, cfg.deterministic, cfg.allow_tf32, cfg.cudnn_benchmark)
     train_df, val_df, test_df, n_items = _prepare(cfg, data_path, device)
     model = SimDCLDualView(n_items=n_items, cfg=cfg).to(device)

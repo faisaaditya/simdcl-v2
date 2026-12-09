@@ -24,11 +24,33 @@ class EvalResult:
     per_user: pd.DataFrame  # columns: user_idx, rank, ndcg@{k} for every k in cfg.topks
 
 
+def _eval_sequences(batch_users, user_hist_full: dict, cfg: Config) -> tuple[list, list, list]:
+    """-> (seq_batch, targets, masks) per user: the left-padded input hist[-(L+1):-1], the target
+    hist[-1] and the blocked seen items. Users with <= 1 interaction get an all-PAD row and target
+    None (not counted). Shared with branch_eval so both use the same inputs."""
+    seq_len = cfg.seq_len
+    seq_batch, targets, masks = [], [], []
+    for u in batch_users:
+        hist = user_hist_full.get(u, [])
+        if len(hist) <= 1:
+            seq_batch.append([0] * seq_len)
+            targets.append(None)
+            masks.append(set())
+            continue
+        seq = hist[-(seq_len + 1):-1]
+        seq_batch.append([0] * (seq_len - len(seq)) + seq[-seq_len:] if len(seq) > 0 else [0] * seq_len)
+        targets.append(hist[-1])
+        masks.append(set(hist[:-1]) if cfg.exclude_seen else set())  # S4; PAD blocked by rec_logits
+    return seq_batch, targets, masks
+
+
 @torch.no_grad()
 def evaluate_fullsort(model, split_df: pd.DataFrame, history_df: pd.DataFrame,
-                      cfg: Config, device: torch.device) -> EvalResult:
+                      cfg: Config, device: torch.device, repr_fn=None) -> EvalResult:
+    """repr_fn(model, seq) -> seq_repr [B, D] replaces model.forward(seq)[0] (phase C2 branch_eval);
+    None = the trained model's own representation. Masking and ranking are the same either way."""
     model.eval()
-    seq_len, topks = cfg.seq_len, cfg.topks
+    topks = cfg.topks
     user_hist_full = history_df.groupby("user_idx")["item_idx"].apply(list).to_dict()
     split_user_targets = split_df.groupby("user_idx")["item_idx"].apply(list).to_dict()
     users = list(split_user_targets.keys())
@@ -37,22 +59,11 @@ def evaluate_fullsort(model, split_df: pd.DataFrame, history_df: pd.DataFrame,
     rows = []
     for i in range(0, len(users), cfg.eval_batch_users):
         batch_users_list = users[i:i + cfg.eval_batch_users]
-        seq_batch, targets, masks = [], [], []
-        for u in batch_users_list:
-            hist = user_hist_full.get(u, [])
-            if len(hist) <= 1:
-                seq_batch.append([0] * seq_len)
-                targets.append(None)
-                masks.append(set())
-                continue
-            seq = hist[-(seq_len + 1):-1]
-            seq_batch.append([0] * (seq_len - len(seq)) + seq[-seq_len:] if len(seq) > 0 else [0] * seq_len)
-            targets.append(hist[-1])
-            masks.append(set(hist[:-1]) if cfg.exclude_seen else set())  # S4; PAD blocked by rec_logits
+        seq_batch, targets, masks = _eval_sequences(batch_users_list, user_hist_full, cfg)
         if not batch_users_list:
             continue
         seq_tensor = torch.tensor(seq_batch, dtype=torch.long, device=device)
-        seq_repr, _, _ = model.forward(seq_tensor)
+        seq_repr = repr_fn(model, seq_tensor) if repr_fn is not None else model.forward(seq_tensor)[0]
         scores_batch = model.rec_logits(seq_repr).cpu().numpy()
         for bi, u in enumerate(batch_users_list):
             target = targets[bi]

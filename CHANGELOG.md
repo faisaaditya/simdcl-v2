@@ -23,6 +23,9 @@ the backlog are in `docs/RESULTS-NOTES.md`. **Default behavior is unchanged**: t
   `graph_impl = "legacy"` is rejected for variants without a GNN and with `loader_workers > 0`.
   Old `config.json` files without the keys load with the defaults, so finished runs are still skipped
   by the runner (G8, regression test).
+  The migration is one-way: config files written from phase C2 on include the two keys, and code from
+  before phase C2 rejects them (`Unknown Config field(s)`), so do not run an older checkout against a
+  results tree written by this version.
 - `configs/base.json` now lists every `Config` field (`loader_workers: 0`, `graph_impl`,
   `last_index_impl` added), guarded by a test. No behavior change: the values are the defaults.
 - `SimDCLDualView.fuse(z_trm, z_gnn)` is the single fusion formula, used by `forward`; all last-index
@@ -33,11 +36,16 @@ the backlog are in `docs/RESULTS-NOTES.md`. **Default behavior is unchanged**: t
   per mode (`fused`, `zero_gnn`, `zero_trm`, `trm_direct`, `gnn_direct`) plus representation norms,
   cosine, combine weight norms and per-branch contributions → `<results>/summary/branch_eval.csv`.
   Run dirs are only read. `--data` is refused for runs from several datasets; an empty selection exits
-  non-zero without overwriting an existing CSV.
+  non-zero without overwriting an existing CSV. Before any scoring, every selected run is checked
+  (readable `config.json`, `dualview_full`, `topks` = 5/10/20, and without `--data` a known dataset whose
+  file exists); problems are listed and nothing is scored. A failure while scoring is re-raised naming
+  the run dir and data file; the CSV is written only when every run succeeds (code review EH1, CQ2).
 - **Per-run baselines in `summarize`:** a run in `configs/experiments.json` may list `"baselines"`
   (default `["dualview_full"]`); `wilcoxon.csv` then has one row per "baseline vs run". A baseline
   without results in a dataset now skips only its own comparisons (before: the whole dataset was skipped
-  when `dualview_full` was missing). Holm families stay (dataset, tier); no new columns.
+  when `dualview_full` was missing). Holm families stay (dataset, tier); no new columns. A
+  `"baselines"` entry that is not an untagged variant of `experiments.json` raises `ValueError`
+  instead of silently dropping its comparisons (code review EH2).
 - **Tier c2** (priority 5, 18 runs): `dualview_full__legacy` (both flags legacy; baselines `trm_only`,
   `dualview_full`) and `trm_only__legacy_last` (`last_index_impl = "legacy"`; baseline `trm_only`).
 - `profile_epoch` raises `ValueError` for `graph_impl = "legacy"` (it only times `batch_graph`).

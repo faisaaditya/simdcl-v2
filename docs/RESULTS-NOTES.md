@@ -61,6 +61,16 @@ legacy = B1 + B4 verbatim dari notebook; guard D14 untuk baris all-PAD dipertaha
   waktu graph legacy akan tercatat sebagai forward.
 - Flag tidak menambah parameter dan tidak menggeser urutan RNG inisialisasi, jadi checkpoint dapat
   dimuat lintas flag.
+- **Akibat B1 pada read-out GNN (sifat kode, bukan hasil eksperimen):** baris A legacy diindeks node
+  (urutan kemunculan pertama) dan hanya terisi untuk node yang punya edge keluar, sedangkan posisi read-out
+  `p` selalu ≥ `n_node − 1` (sama dengan `n_node − 1` hanya bila tidak ada item berulang, dan node itu adalah
+  item terakhir, tanpa edge keluar). Jadi `A[p] = 0`: pesan ke posisi read-out selalu nol untuk berapa pun
+  `gnn_step`, dan keluaran cabang GNN legacy hanyalah sel GRU atas embedding **satu posisi** (satu item, atau
+  PAD bila B4 bertemu left padding); graph tidak
+  menyumbang informasi, dengan `last_index_impl` apa pun. Dikunci oleh
+  `test_graph_impl_legacy_readout_independent_of_graph` (dan 0 dari 20.000 sesi acak, L = 20, dengan
+  pengulangan dan lubang). Ini mekanisme konkret untuk H1 ("cabang GNN praktis tidak berkontribusi");
+  c2/legacy menguji dampaknya pada metrik.
 
 ## 4. Cara membaca branch_eval (spec T1)
 
@@ -130,17 +140,17 @@ daripada diam-diam menukar kolom.
 ```bash
 cd ~/AI-ENGINEERING/projects/simdcl-v2 && source ~/venvs/ai/bin/activate
 (
-pgrep -f "scripts/run_experiment.py" && { echo "Ada loop eksperimen jalan — tunggu dulu"; exit 1; }
+pgrep -f "[s]cripts/run_experiment.py" && { echo "Ada loop eksperimen jalan — tunggu dulu"; exit 1; }
 python scripts/branch_eval.py --runs dualview_full dualview_full__no_cl --device cuda
 )
 # setelah c2/legacy selesai:
 (
-pgrep -f "scripts/run_experiment.py" && { echo "Ada loop eksperimen jalan — tunggu dulu"; exit 1; }
+pgrep -f "[s]cripts/run_experiment.py" && { echo "Ada loop eksperimen jalan — tunggu dulu"; exit 1; }
 python scripts/branch_eval.py --runs dualview_full dualview_full__no_cl dualview_full__legacy --device cuda
 )
 ```
 
-Subshell `( ... )` membuat `exit 1` hanya menghentikan blok itu, bukan terminal interaktif. Tanpa run yang
+Tanda kurung siku pada `[s]cripts/...` membuat pola regex tetap cocok dengan proses runner, tetapi tidak dengan baris perintah `pgrep` itu sendiri atau shell `bash -c '...'` yang memuatnya (tanpa itu guard selalu berhenti di dalam `nohup bash -c`). Subshell `( ... )` membuat `exit 1` hanya menghentikan blok itu, bukan terminal interaktif. Tanpa run yang
 cocok, script keluar dengan kode ≠ 0 dan tidak menimpa `branch_eval.csv` lama. Opsi `--data PATH` hanya
 diterima bila semua run yang dipilih berasal dari satu dataset (pilih dengan `--datasets`).
 
@@ -178,6 +188,10 @@ Analisis dan model:
 
 Infrastruktur dan operasional:
 
+- **Loader evaluasi bersama (code review CQ1, ditunda):** `branch_eval.evaluate_run` menyalin urutan muat
+  `train.evaluate_checkpoint` (`set_seed`, `_prepare`, model, `load_state_dict`, riwayat penuh). Helper
+  bersama di `train.py` akan menjamin keduanya identik, tetapi `train.py` termasuk Must NOT Modify di fase ini.
+  Sementara itu penyimpangan dijaga oleh peringatan D10, test `fused` = `test.json` dan test per mode.
 - **Bottleneck CPU:** utilisasi GPU < 30%; profiling fase B: graph building 17,6% + data loading 18,2%
   per langkah. Precompute / cache session graph per sesi (bukan per batch) untuk menguranginya; ukur
   `epoch_time` sebelum/sesudah dan jaga golden test.

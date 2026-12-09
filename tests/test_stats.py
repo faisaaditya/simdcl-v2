@@ -129,7 +129,8 @@ def test_holm_matches_hand_example():
 DS = "ds"
 SEEDS = (42, 43, 44)
 TABLE_USERS = 30
-EXP = {"tiers": {
+VARIANTS = {"dualview_full": {}, "trm_only": {}, "gnn_only": {}, "simdcl_single": {}}  # as experiments.json
+EXP = {"variants": VARIANTS, "tiers": {
     "1": {"runs": [{"variant": "dualview_full"}, {"variant": "trm_only"}, {"variant": "gnn_only"}]},
     "2a": {"runs": [{"variant": "dualview_full", "tag": "no_cl"}]},
     "3": {"runs": [{"variant": "dualview_full", "tag": "exclude_seen_false", "mode": "eval_only"}]},
@@ -154,7 +155,7 @@ TIER1_RUNS = {("dualview_full", ""): 0.0, ("trm_only", ""): -0.05, ("gnn_only", 
 TIER2A_RUNS = {("dualview_full", "no_cl"): -0.01}
 
 
-EXP_C2 = {"tiers": {**EXP["tiers"], "c2": {"runs": [
+EXP_C2 = {"variants": VARIANTS, "tiers": {**EXP["tiers"], "c2": {"runs": [
     {"variant": "dualview_full", "tag": "legacy", "baselines": ["trm_only", "dualview_full"]},
     {"variant": "trm_only", "tag": "legacy_last", "baselines": ["trm_only"]},
 ]}}}
@@ -227,6 +228,23 @@ def test_missing_baseline_skipped(present, expected):
     # Assert
     c2 = list(table.loc[table["family"] == C2_FAMILY, "comparison"])
     assert c2 == expected
+
+
+@pytest.mark.parametrize("bad_baseline", ["trm-only", "dualview_full__no_cl"], ids=["typo", "tagged"])
+def test_unknown_baseline_name_rejected(bad_baseline):
+    """
+    Given a run whose "baselines" names something that is not an untagged variant of experiments.json
+    When wilcoxon_table runs
+    Then ValueError naming the baseline — otherwise its comparisons would vanish silently and shrink
+    the Holm family (code review EH2).
+    """
+    # Arrange
+    exp = {"variants": VARIANTS, "tiers": {**EXP["tiers"], "c2": {"runs": [
+        {"variant": "trm_only", "tag": "legacy_last", "baselines": [bad_baseline]}]}}}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=bad_baseline):
+        wilcoxon_table(_per_user({**TIER1_RUNS, **C2_RUNS}), exp)
 
 
 def test_tier1_p_holm_stable_when_other_tiers_added():

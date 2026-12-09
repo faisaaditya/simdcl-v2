@@ -70,10 +70,19 @@ def holm(pvals) -> np.ndarray:
 
 def _tier_lookup(exp: dict) -> dict:
     """(variant, tag) -> (tier, mode, baselines) from configs/experiments.json; no tag = "";
-    baselines = the run's "baselines" (untagged variants), default (dualview_full,)."""
-    return {(run["variant"], run.get("tag") or ""):
-            (tier, run.get("mode", "train"), tuple(run.get("baselines", DEFAULT_BASELINES)))
-            for tier, spec in exp["tiers"].items() for run in spec["runs"]}
+    baselines = the run's "baselines" (untagged variants), default (dualview_full,). A baseline that
+    is not a key of exp["variants"] raises ValueError: it would never match a result and its
+    comparisons would vanish silently (code review EH2)."""
+    lookup = {}
+    for tier, spec in exp["tiers"].items():
+        for run in spec["runs"]:
+            baselines = tuple(run.get("baselines", DEFAULT_BASELINES))
+            unknown = [b for b in baselines if b not in exp["variants"]]
+            if unknown:
+                raise ValueError(f"tier {tier} run {_run_name(run['variant'], run.get('tag') or '')}: baselines "
+                                 f"{unknown} are not untagged variants of experiments.json {sorted(exp['variants'])}")
+            lookup[(run["variant"], run.get("tag") or "")] = (tier, run.get("mode", "train"), baselines)
+    return lookup
 
 
 def _run_name(variant: str, tag: str) -> str:

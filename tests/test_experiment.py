@@ -450,6 +450,27 @@ def test_c2_expands_to_18_runs():
     assert specs[-1].overrides == {"last_index_impl": "legacy"}
 
 
+C2_DECLARED_BASELINES = [
+    ("dualview_full", "legacy", ["trm_only", "dualview_full"]),
+    ("trm_only", "legacy_last", ["trm_only"]),
+]
+
+
+def test_c2_runs_declare_their_baselines():
+    """
+    Given the repo's configs/experiments.json
+    When the c2 runs' "baselines" are read
+    Then dualview_full__legacy lists trm_only then dualview_full and trm_only__legacy_last lists
+    trm_only — the reviewed per-run comparisons (PLAN D5) are pinned, since the stats tests use a
+    synthetic experiments dict (code review T5).
+    """
+    # Act
+    runs = load_experiments()["tiers"]["c2"]["runs"]
+
+    # Assert
+    assert [(r["variant"], r["tag"], r["baselines"]) for r in runs] == C2_DECLARED_BASELINES
+
+
 ALL_TIERS = ("1", "2a", "2b", "3", "c2")
 
 

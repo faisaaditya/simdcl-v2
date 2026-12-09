@@ -173,3 +173,15 @@ def test_profile_epoch_rejects_loader_workers(tiny_cfg, inter_file):
     # Act / Assert
     with pytest.raises(ValueError, match="loader_workers"):
         profile_epoch(tiny_cfg.with_overrides(loader_workers=WORKERS), inter_file, CPU, n_batches=N_BATCHES)
+
+
+def test_profile_epoch_rejects_graph_impl_legacy(tiny_cfg, inter_file):
+    """
+    Given a config with graph_impl = "legacy"
+    When profile_epoch
+    Then ValueError naming graph_impl — the profiler times the batch_graph segment, which the
+    legacy graph path never calls, so its graph share would silently read 0 (phase C2 PLAN D16).
+    """
+    # Act / Assert
+    with pytest.raises(ValueError, match="graph_impl"):
+        profile_epoch(tiny_cfg.with_overrides(graph_impl="legacy"), inter_file, CPU, n_batches=N_BATCHES)

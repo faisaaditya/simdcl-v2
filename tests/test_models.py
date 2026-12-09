@@ -8,7 +8,8 @@ import pytest
 import torch
 
 from simdcl.graph import batch_graph
-from simdcl.models import SimDCLDualView
+from simdcl.legacy import legacy_build_session_graph, legacy_last_nonzero
+from simdcl.models import SimDCLDualView, last_nonzero
 
 N_ITEMS = 41  # matches tiny_model: 40 items + PAD
 D_MODEL = 16  # tiny_cfg.d_model
@@ -434,3 +435,58 @@ def test_forward_uses_fuse(tiny_model):
 
     # Assert
     assert torch.equal(seq_repr, fused)
+
+
+LAST_INDEX_FUNCTIONS = {"fixed": last_nonzero, "legacy": legacy_last_nonzero}
+
+
+@pytest.mark.parametrize("last_index_impl", list(LAST_INDEX_FUNCTIONS))
+def test_graph_impl_legacy_forward_gnn_is_notebook_composition(tiny_cfg, last_index_impl):
+    """
+    Given a graph_impl="legacy" model with either last_index_impl
+    When forward_gnn encodes a batch with left padding and a repeated item
+    Then it is bitwise equal to last(gnn(legacy_build_session_graph(seq), item_emb(seq)), seq) built
+    from the notebook-verified port — "differs from fixed" alone would also accept a legacy path
+    that ignores last_index_impl (code review T2). Dropping the graph cannot be caught through the
+    output: see test_graph_impl_legacy_readout_independent_of_graph.
+    """
+    # Arrange
+    model = _impl_model(tiny_cfg, graph_impl="legacy", last_index_impl=last_index_impl)
+    seq = torch.tensor(GRAPH_SENSITIVE_BATCH)
+    last = LAST_INDEX_FUNCTIONS[last_index_impl]
+
+    # Act
+    with torch.no_grad():
+        out = model.forward_gnn(seq)
+        expected = last(model.gnn(legacy_build_session_graph(seq), model.item_emb(seq)), seq)
+
+    # Assert
+    assert torch.equal(out, expected)
+
+
+READOUT_SESSIONS = [  # left padding, repeated items, a PAD hole, a full session
+    [0, 0, 3, 4, 5], [5, 6, 5, 7, 8], [0, 3, 0, 5, 6], [1, 2, 3, 4, 5], [7, 7, 8, 7, 9],
+]
+
+
+@pytest.mark.parametrize("last_index_impl", list(LAST_INDEX_FUNCTIONS))
+def test_graph_impl_legacy_readout_independent_of_graph(tiny_cfg, last_index_impl):
+    """
+    Given a graph_impl="legacy" model
+    When forward_gnn's read-out is compared with the same GNN run on an all-zero adjacency
+    Then they are bitwise equal — B1 property: a row of the legacy A is indexed by node and is non-zero
+    only for nodes with an outgoing edge, while the read-out position p >= n_nodes - 1, so A[p] = 0
+    and the read-out depends on one item embedding only, under both last-index rules (RESULTS-NOTES §3).
+    """
+    # Arrange
+    model = _impl_model(tiny_cfg, graph_impl="legacy", last_index_impl=last_index_impl)
+    seq = torch.tensor(READOUT_SESSIONS)
+    last = LAST_INDEX_FUNCTIONS[last_index_impl]
+
+    # Act
+    with torch.no_grad():
+        out = model.forward_gnn(seq)
+        no_graph = last(model.gnn(torch.zeros_like(legacy_build_session_graph(seq)), model.item_emb(seq)), seq)
+
+    # Assert
+    assert torch.equal(out, no_graph)

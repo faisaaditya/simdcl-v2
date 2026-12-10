@@ -67,9 +67,9 @@ How to read this table:
 - Without CL, the model relies on both branches, yet it is still worse than `trm_only`.
 - On Steam, the GNN is effectively ignored.
 
-## 4. Thesis-bug restoration (tier c2)
+## 4. Restoring the v1 bugs (tier c2)
 
-`legacy` reproduces bug B1 (session-graph construction) and bug B4 (last-position read-out under left padding) verbatim from the thesis notebook. Under B1, the GNN read-out never receives a graph message.
+`legacy` reproduces bug B1 (session-graph construction) and bug B4 (last-position read-out under left padding) verbatim from the original v1 notebook. Under B1, the GNN read-out never receives a graph message.
 
 | Variant | lfm1b-tracks | ml-1m | steam |
 |---|---|---|---|
@@ -85,33 +85,33 @@ Wilcoxon tests (NDCG@10, Holm per dataset/c2):
 
 Here r is computed as baseline minus run, so a positive r means the legacy run is worse.
 
-**Hypothesis H1 is rejected.** H1 held that the thesis model behaved like a Transformer because its GNN branch was effectively disabled by bugs. Restoring the bugs does not bring the dual-view model back to Transformer level, and a graph-blind GNN performs the same as one with a correct graph.
+**Hypothesis H1 is rejected.** H1 held that the v1 model behaved like a Transformer because its GNN branch was effectively disabled by bugs. Restoring the bugs does not bring the dual-view model back to Transformer level, and a graph-blind GNN performs the same as one with a correct graph.
 
-## 5. Thesis vs v2 (HR@10 / NDCG@10)
+## 5. v1 reported results vs v2 (HR@10 / NDCG@10)
 
 | | lfm1b-tracks | ml-1m | steam |
 |---|---|---|---|
-| Thesis: proposed model (1 run) | 0.3561 / 0.2791 | 0.3248 / 0.1861 | 0.1316 / 0.0681 |
-| Thesis: SimDCL | 0.3272 / 0.2424 | 0.3210 / 0.1813 | 0.1434 / 0.0751 |
-| Thesis: SASRec | (copied from ML-1M; invalid) | 0.2942 / 0.1670 | 0.1356 / 0.0696 |
-| Thesis: GCSAN | 0.2968 / 0.2105 | 0.2750 / 0.1599 | 0.1296 / 0.0669 |
-| Thesis: BERT4Rec | 0.2419 / 0.1133 | 0.1280 / 0.0593 | 0.1173 / 0.0582 |
+| v1: dual-view model (1 run) | 0.3561 / 0.2791 | 0.3248 / 0.1861 | 0.1316 / 0.0681 |
+| v1: SimDCL | 0.3272 / 0.2424 | 0.3210 / 0.1813 | 0.1434 / 0.0751 |
+| v1: SASRec | (copied from ML-1M; invalid) | 0.2942 / 0.1670 | 0.1356 / 0.0696 |
+| v1: GCSAN | 0.2968 / 0.2105 | 0.2750 / 0.1599 | 0.1296 / 0.0669 |
+| v1: BERT4Rec | 0.2419 / 0.1133 | 0.1280 / 0.0593 | 0.1173 / 0.0582 |
 | v2: trm_only | 0.3542 / 0.2794 | 0.3272 / 0.1929 | 0.1244 / 0.0615 |
 | v2: dualview_full | 0.3267 / 0.2574 | 0.3106 / 0.1831 | 0.1222 / 0.0616 |
 
 Three observations:
-- On ml-1m, the v2 Transformer branch is +11.2% HR@10 and +15.5% NDCG@10 above the thesis's SASRec baseline.
-- The thesis's proposed-model numbers on lfm1b are almost identical to v2's `trm_only`.
-- The v2 `dualview_full` is −8.2% / −7.8% below the thesis's proposed model on lfm1b and −4.4% / −1.6% below it on ml-1m.
+- On ml-1m, the v2 Transformer branch is +11.2% HR@10 and +15.5% NDCG@10 above the v1 SASRec baseline.
+- v1's dual-view numbers on lfm1b are almost identical to v2's `trm_only`.
+- The v2 `dualview_full` is −8.2% / −7.8% below v1's dual-view model on lfm1b and −4.4% / −1.6% below it on ml-1m.
 
-Known inconsistencies in the thesis tables, such as the SASRec LFM row duplicated from ML-1M, are recorded in `data/thesis_results.csv`.
+Known inconsistencies in the v1 tables, such as the SASRec LFM row duplicated from ML-1M, are recorded alongside the transcribed results in `data/`.
 
 ## 6. Not isolated
 
-The remaining gap between v2 `dualview_full` and the thesis's proposed model is not explained. These factors were not isolated:
+The remaining gap between v2 `dualview_full` and v1's dual-view model is not explained. These factors were not isolated:
 - the other fixes (B2, B3, B5, B6)
 - AMP and GOAA numerical behaviour
-- the thesis's single seed
-- possible differences in the thesis runs' configuration
+- v1's single seed
+- possible differences in the v1 runs' configuration
 
 Further experiments were deliberately not run: learned or weighted fusion, frozen-branch probes, and the remaining CL ablations. See `docs/RESULTS-NOTES.md` (Backlog).

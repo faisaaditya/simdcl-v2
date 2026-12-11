@@ -651,3 +651,26 @@ def test_old_config_without_impl_keys_is_skipped(repo, results_root, base, exp):
 
     # Assert
     assert status == "skipped"
+
+
+PHASE_E_KEY = "graph_backend"
+
+
+def test_old_config_without_graph_backend_is_skipped(repo, results_root, base, exp):
+    """
+    Given a finished run whose config.json predates phase E (no graph_backend)
+    When run_one is called again for the same spec
+    Then it is skipped, not refused by G8 — from_json fills the key with its default, which equals
+    base.json, so no finished Tier 1 / c2 run is rerun or rejected (phase E PLAN D3).
+    """
+    # Arrange
+    run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+    config_path = run_dir(_spec(), results_root) / "config.json"
+    old_config = {k: v for k, v in json.loads(config_path.read_text()).items() if k != PHASE_E_KEY}
+    config_path.write_text(json.dumps(old_config, indent=2, sort_keys=True) + "\n")
+
+    # Act
+    status = run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+
+    # Assert
+    assert status == "skipped"

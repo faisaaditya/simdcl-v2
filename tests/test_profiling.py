@@ -36,6 +36,35 @@ def test_graph_time_only_in_train_window(tiny_cfg, inter_file):
     assert res["graph_calls"] == GRAPH_CALLS_PER_STEP * N_BATCHES
 
 
+@pytest.mark.parametrize("backend", ["python", "torch"])
+def test_graph_time_attributed_to_graph(tiny_cfg, inter_file, monkeypatch, backend):
+    """
+    Given graph_backend python or torch and 2 batches on CPU
+    When profile_epoch runs
+    Then graph building is timed and counted in "graph" (2 calls per step), and the torch backend
+    really ran only for "torch" — the profiler wraps simdcl.models.batch_graph, the single dispatch
+    point, so the E3 breakdown compares both backends in the same category (phase E PLAN D2).
+    """
+    # Arrange
+    torch_calls = {"n": 0}
+    original = simdcl.graph.batch_graph_torch
+
+    def counting(seq):
+        torch_calls["n"] += 1
+        return original(seq)
+
+    monkeypatch.setattr(simdcl.graph, "batch_graph_torch", counting)
+    cfg = tiny_cfg.with_overrides(graph_backend=backend)
+
+    # Act
+    res = profile_epoch(cfg, inter_file, CPU, n_batches=N_BATCHES)
+
+    # Assert
+    assert res["graph_calls"] == GRAPH_CALLS_PER_STEP * N_BATCHES
+    assert res["graph"] > 0
+    assert (torch_calls["n"] > 0) == (backend == "torch")
+
+
 STEP_SEGMENTS = ("data_loading", "graph", "augment", "goaa", "forward", "backward_optimizer")
 ALL_KEYS = {*STEP_SEGMENTS, "eval_val", "total", "n_batches", "graph_calls"}
 

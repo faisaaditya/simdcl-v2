@@ -304,3 +304,68 @@ def test_base_json_has_every_config_field():
 
     # Assert
     assert keys == {f.name for f in fields(Config)}
+
+
+PYTHON_BACKEND = "python"
+TORCH_BACKEND = "torch"
+GRAPH_BACKENDS = (PYTHON_BACKEND, TORCH_BACKEND)
+
+
+def test_graph_backend_default_python():
+    """
+    Given the default Config
+    When it is built
+    Then graph_backend is "python" — the torch backend becomes the default only in its own commit,
+    after the golden and CUDA bit-identity proofs (phase E PLAN D3).
+    """
+    # Act
+    cfg = Config()
+
+    # Assert
+    assert cfg.graph_backend == PYTHON_BACKEND
+
+
+@pytest.mark.parametrize("backend", GRAPH_BACKENDS)
+def test_graph_backend_accepts_python_and_torch(backend):
+    # Act
+    cfg = Config(graph_backend=backend)
+
+    # Assert
+    assert cfg.graph_backend == backend
+
+
+def test_unknown_graph_backend_rejected():
+    # Act / Assert
+    with pytest.raises(ValueError, match=f"graph_backend.*{UNKNOWN_IMPL}.*{PYTHON_BACKEND}.*{TORCH_BACKEND}"):
+        Config(graph_backend=UNKNOWN_IMPL)
+
+
+@pytest.mark.parametrize("backend", GRAPH_BACKENDS)
+def test_graph_backend_accepted_with_legacy_graph_impl(backend):
+    """
+    Given graph_impl="legacy"
+    When Config is built with either graph_backend
+    Then it is valid, not a ValueError — the legacy path always uses legacy_build_session_graph and
+    ignores graph_backend, so old c2 config.json files (which read as the default backend) still
+    load (phase E PLAN D7).
+    """
+    # Act
+    cfg = Config(graph_impl=LEGACY_IMPL, graph_backend=backend)
+
+    # Assert
+    assert (cfg.graph_impl, cfg.graph_backend) == (LEGACY_IMPL, backend)
+
+
+@pytest.mark.parametrize("variant", list(NO_GNN_PRESETS))
+def test_graph_backend_accepted_without_gnn(variant):
+    """
+    Given a variant without a GNN branch (trm_only, simdcl_single)
+    When Config is built with graph_backend="torch"
+    Then it is valid — no graph is built, so the backend is ignored rather than rejected (unlike
+    graph_impl="legacy"): finished Tier 1 runs of these variants must keep loading (PLAN D7).
+    """
+    # Act
+    cfg = Config(**NO_GNN_PRESETS[variant], graph_backend=TORCH_BACKEND)
+
+    # Assert
+    assert cfg.graph_backend == TORCH_BACKEND

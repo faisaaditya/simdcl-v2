@@ -403,9 +403,9 @@ def test_optimized_matches_reference_validation_metrics(tiny_cfg, inter_file, tm
     calls = {"n": 0}
     original = simdcl.models.batch_graph
 
-    def counting(seq):
+    def counting(seq, **kwargs):
         calls["n"] += 1
-        return original(seq)
+        return original(seq, **kwargs)
 
     monkeypatch.setattr(simdcl.models, "batch_graph", counting)
 

@@ -9,6 +9,8 @@ from functools import lru_cache
 import numpy as np
 import torch
 
+from simdcl.config import GRAPH_BACKENDS
+
 
 @lru_cache(maxsize=50000)
 def session_graph(seq: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -95,8 +97,15 @@ def batch_graph_torch(seq: torch.LongTensor) -> tuple[torch.LongTensor, torch.Fl
     return alias, A, nodes
 
 
-def batch_graph(seq: torch.LongTensor) -> tuple[torch.LongTensor, torch.FloatTensor, torch.LongTensor]:
-    """Stack session_graph over the batch -> (alias[B, L], A[B, L, 2L], nodes[B, L]) on seq.device."""
+def batch_graph(seq: torch.LongTensor, backend: str = "python") -> tuple[torch.LongTensor, torch.FloatTensor,
+                                                                          torch.LongTensor]:
+    """(alias[B, L], A[B, L, 2L], nodes[B, L]) on seq.device. backend = Config.graph_backend (phase E,
+    the single dispatch point): "python" stacks session_graph per row, "torch" = batch_graph_torch;
+    both are bit-identical."""
+    if backend == "torch":
+        return batch_graph_torch(seq)
+    if backend != "python":
+        raise ValueError(f"Unknown graph_backend {backend!r}; allowed: {GRAPH_BACKENDS}")
     graphs = [session_graph(tuple(row)) for row in seq.detach().cpu().tolist()]
     alias, A, nodes = (np.stack(parts) for parts in zip(*graphs))
     return (torch.from_numpy(alias).to(seq.device),

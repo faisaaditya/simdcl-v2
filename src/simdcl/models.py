@@ -110,6 +110,7 @@ class SimDCLDualView(nn.Module):
         self.use_gnn = cfg.variant in ("dualview_full", "gnn_only")
         # Every last-index lookup goes through self._last (phase C2 PLAN D12); no RNG use here.
         self.graph_impl = cfg.graph_impl
+        self.graph_backend = cfg.graph_backend  # phase E: fixed path only; legacy ignores it (D7)
         self._last = legacy_last_nonzero if cfg.last_index_impl == "legacy" else last_nonzero
         # Same creation order as phase A for dualview_full (= RNG init order, PLAN D1).
         self.item_emb = nn.Embedding(n_items, cfg.d_model, padding_idx=0)
@@ -159,7 +160,8 @@ class SimDCLDualView(nn.Module):
                 raise ValueError("graph_impl='legacy' cannot use a precomputed graph")
             A = legacy_build_session_graph(seq)
             return self._last(self.gnn(A, self.item_emb(seq)), seq)
-        alias, A, nodes = batch_graph(seq) if graph is None else (t.to(seq.device) for t in graph)
+        alias, A, nodes = (batch_graph(seq, backend=self.graph_backend) if graph is None
+                           else (t.to(seq.device) for t in graph))
         h = self.gnn(A, self.item_emb(nodes))  # per node
         h_pos = h.gather(1, alias.unsqueeze(-1).expand(-1, -1, h.size(-1)))  # back to positions
         return self._last(h_pos, seq)

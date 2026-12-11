@@ -376,3 +376,21 @@ def test_mutants_are_caught(mutation):
 
     # Assert
     assert _graphs_differ(_reference(seqs, "cpu"), mutant) != ""
+
+
+@pytest.mark.parametrize("backend", ["python", "torch"])
+def test_batch_graph_dispatch_matches_reference(backend):
+    # Arrange
+    seqs = _random_sequences()[0][:CHUNK]
+
+    # Act
+    actual = batch_graph(torch.from_numpy(seqs), backend=backend)
+
+    # Assert
+    assert _graphs_differ(_reference(seqs, "cpu"), actual) == ""
+
+
+def test_batch_graph_unknown_backend_rejected():
+    # Act / Assert
+    with pytest.raises(ValueError, match="graph_backend.*'numpy'"):
+        batch_graph(torch.tensor([SHORT_LEFT_PADDED]), backend="numpy")

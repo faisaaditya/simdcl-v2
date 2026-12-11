@@ -3,6 +3,11 @@
 Defaults = Tabel 4.2 of the thesis = notebook cells 3/16 (PLAN D6).
 Phase B: `variant` and `cl_schedule` (defaults = phase A), validated in `__post_init__`.
 Phase C2: `graph_impl` and `last_index_impl` ("fixed" = v2, "legacy" = notebook B1/B4), same validation.
+Phase E: `graph_backend` ("python" = session_graph per row, "torch" = vectorized batch_graph_torch;
+bit-identical outputs, speed only). It is ignored, not rejected, when graph_impl="legacy" (the legacy
+path always uses legacy_build_session_graph) and for variants without a GNN branch (no graph is
+built), so finished runs whose config.json lacks the key keep loading (PLAN D7). The migration is
+one-way: config files written from phase E on include graph_backend, and older code rejects them.
 """
 
 import json
@@ -14,6 +19,7 @@ VARIANTS = ("dualview_full", "trm_only", "gnn_only", "simdcl_single")
 CL_SCHEDULES = ("decay", "legacy_rise")
 GRAPH_IMPLS = ("fixed", "legacy")  # phase C2: B1 session graph
 LAST_INDEX_IMPLS = ("fixed", "legacy")  # phase C2: B4 last_nonzero
+GRAPH_BACKENDS = ("python", "torch")  # phase E: session graph builder, bit-identical outputs
 VARIANTS_WITHOUT_GNN = ("trm_only", "simdcl_single")
 VARIANTS_WITHOUT_TRM = ("gnn_only",)
 VARIANTS_WITHOUT_CL = ("trm_only", "gnn_only")
@@ -68,6 +74,7 @@ class Config:
     loader_workers: int = 0  # phase B T11: > 0 builds the seq graph in DataLoader workers
     graph_impl: str = "fixed"  # phase C2: "legacy" = notebook session graph without alias (B1)
     last_index_impl: str = "fixed"  # phase C2: "legacy" = notebook last_nonzero (B4), both branches
+    graph_backend: str = "python"  # phase E: session graph builder, bit-identical outputs (PLAN D3, D7)
 
     def __post_init__(self):
         _validate(self)
@@ -107,6 +114,8 @@ def _validate(cfg: "Config") -> None:
         raise ValueError(f"Unknown graph_impl {cfg.graph_impl!r}; allowed: {GRAPH_IMPLS}")
     if cfg.last_index_impl not in LAST_INDEX_IMPLS:
         raise ValueError(f"Unknown last_index_impl {cfg.last_index_impl!r}; allowed: {LAST_INDEX_IMPLS}")
+    if cfg.graph_backend not in GRAPH_BACKENDS:
+        raise ValueError(f"Unknown graph_backend {cfg.graph_backend!r}; allowed: {GRAPH_BACKENDS}")
     if cfg.loader_workers < 0:
         raise ValueError(f"loader_workers must be >= 0 (got {cfg.loader_workers})")
     if cfg.graph_impl == "legacy" and cfg.loader_workers > 0:

@@ -1,7 +1,9 @@
 """Profile one epoch: python scripts/profile_epoch.py --dataset ml-1m --variant dualview_full --batches 200
 
 Prints seconds and % of the train step per segment and writes
-results/profile/<dataset>_<variant>.json (segments, GOAA gradient check, config, env, git).
+results/profile/<dataset>_<variant>[__<tag>].json (segments, GOAA gradient check, config, env, git).
+--overrides '{"graph_backend": "torch"}' changes the preset config; --tag keeps such a profile from
+overwriting the untagged one (phase E PLAN D6).
 With --checkpoint <best.pt> only the GOAA gradient check runs, on those weights, and is written to
 results/profile/<dataset>_<variant>_goaa_<run>.json (<run> = name of the checkpoint's run dir).
 Thin CLI over simdcl.profiling (phase B PLAN D5). Run alone on the GPU (CLAUDE.md).
@@ -25,6 +27,18 @@ STEP_SEGMENTS = ("data_loading", "graph", "augment", "goaa", "forward", "backwar
 DEFAULT_SEED = 42
 
 
+def profile_config(dataset: str, variant: str, overrides: dict, exp: dict):
+    """Preset config for (dataset, variant) plus overrides, validated once like run_experiment."""
+    return build_config(RunSpec(tier=None, dataset=dataset, variant=variant, seed=DEFAULT_SEED,
+                                overrides=overrides), exp)
+
+
+def profile_path(dataset: str, variant: str, tag: str | None) -> Path:
+    """results/profile/<dataset>_<variant>[__<tag>].json"""
+    name = f"{dataset}_{variant}" if not tag else f"{dataset}_{variant}__{tag}"
+    return RESULTS_ROOT / "profile" / f"{name}.json"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dataset", default="ml-1m")
@@ -33,11 +47,13 @@ def main(argv=None):
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--checkpoint", type=Path, default=None,
                         help="best.pt: run only the GOAA gradient check on these weights")
+    parser.add_argument("--overrides", type=json.loads, default={}, help='JSON, e.g. \'{"graph_backend": "torch"}\'')
+    parser.add_argument("--tag", default=None, help="output file suffix <dataset>_<variant>__<tag>.json")
     args = parser.parse_args(argv)
 
     exp = load_experiments()
     device = torch.device(args.device)
-    cfg = build_config(RunSpec(tier=None, dataset=args.dataset, variant=args.variant, seed=DEFAULT_SEED), exp)
+    cfg = profile_config(args.dataset, args.variant, args.overrides, exp)
     data = dataset_path(exp, args.dataset)
     if args.checkpoint is not None:
         _checkpoint_check(args, cfg, data, device)
@@ -55,7 +71,7 @@ def main(argv=None):
           f"{segments['graph_calls']} graph calls)")
     print(f"GOAA grad check: {grad_check}")
 
-    out = RESULTS_ROOT / "profile" / f"{args.dataset}_{args.variant}.json"
+    out = profile_path(args.dataset, args.variant, args.tag)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"segments": segments, "step_seconds": step,
                                "percent_of_step": {k: 100 * segments[k] / step for k in STEP_SEGMENTS},

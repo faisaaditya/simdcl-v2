@@ -1,5 +1,6 @@
 """Epoch profiler and GOAA gradient check (phase B PLAN T9). CPU only."""
 
+import importlib.util
 import math
 import subprocess
 import sys
@@ -153,6 +154,51 @@ def test_profile_epoch_help_subprocess(tmp_path):
     assert "--checkpoint" in result.stdout
 
 
+def test_profile_epoch_help_lists_overrides_and_tag(tmp_path):
+    # Act
+    result = subprocess.run([sys.executable, str(PROFILE_SCRIPT), "--help"], cwd=tmp_path,
+                            capture_output=True, text=True)
+
+    # Assert
+    assert result.returncode == EXIT_OK, result.stderr
+    assert "--overrides" in result.stdout and "--tag" in result.stdout
+
+
+@pytest.fixture
+def profile_cli():
+    """scripts/profile_epoch.py loaded as a module (its helpers run in-process)."""
+    spec = importlib.util.spec_from_file_location("profile_epoch_cli", PROFILE_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PROFILE_DS, PROFILE_VARIANT, PROFILE_TAG = "ml-1m", "dualview_full", "e3_torch_1"
+
+
+def test_profile_path_without_tag_keeps_phase_b_path(profile_cli):
+    # Act
+    path = profile_cli.profile_path(PROFILE_DS, PROFILE_VARIANT, None)
+
+    # Assert
+    assert path == profile_cli.RESULTS_ROOT / "profile" / f"{PROFILE_DS}_{PROFILE_VARIANT}.json"
+
+
+def test_profile_path_with_tag_does_not_overwrite_baseline(profile_cli):
+    """
+    Given a tag
+    When the output path is built
+    Then it is <dataset>_<variant>__<tag>.json — tagged E3 profiles must not overwrite the phase B
+    baseline file <dataset>_<variant>.json (phase E PLAN D6).
+    """
+    # Act
+    path = profile_cli.profile_path(PROFILE_DS, PROFILE_VARIANT, PROFILE_TAG)
+
+    # Assert
+    assert path.name == f"{PROFILE_DS}_{PROFILE_VARIANT}__{PROFILE_TAG}.json"
+    assert path.parent == profile_cli.RESULTS_ROOT / "profile"
+
+
 def test_goaa_grad_check_zero_frac_nonpad(tiny_model, tiny_cfg):
     """
     Given a batch with left padding on CPU (fp32)
@@ -214,3 +260,33 @@ def test_profile_epoch_rejects_graph_impl_legacy(tiny_cfg, inter_file):
     # Act / Assert
     with pytest.raises(ValueError, match="graph_impl"):
         profile_epoch(tiny_cfg.with_overrides(graph_impl="legacy"), inter_file, CPU, n_batches=N_BATCHES)
+
+
+def test_profile_config_applies_overrides(profile_cli):
+    """
+    Given --overrides {"graph_backend": "torch"}
+    When the profiling config is built from the preset
+    Then it carries the override — this is how python and torch are profiled before the default
+    flip, and the profile JSON's "config" field records it (phase E PLAN D6).
+    """
+    # Act
+    cfg = profile_cli.profile_config(PROFILE_DS, PROFILE_VARIANT, {"graph_backend": "torch"},
+                                     profile_cli.load_experiments())
+
+    # Assert
+    assert cfg.graph_backend == "torch"
+
+
+TYPO_OVERRIDE = {"graph_backnd": "torch"}
+
+
+def test_profile_config_rejects_unknown_key(profile_cli):
+    """
+    Given --overrides with a misspelled key
+    When the profiling config is built
+    Then ValueError names the key — a typo must not silently profile the default backend and
+    label the result as torch (phase E PLAN D6).
+    """
+    # Act / Assert
+    with pytest.raises(ValueError, match="Unknown Config field.*graph_backnd"):
+        profile_cli.profile_config(PROFILE_DS, PROFILE_VARIANT, TYPO_OVERRIDE, profile_cli.load_experiments())

@@ -1,13 +1,17 @@
 # Environment and measurements
 
-Verified environment (CLAUDE.md, 2026-12-03; re-checked 2026-12-04). Do not reinstall or
+Verified environment (CLAUDE.md, 2026-12-03; re-checked 2026-12-04 and 2026-12-11). Do not reinstall or
 upgrade anything (CLAUDE.md rule 1).
+
+`EXPECTED` in `scripts/check_env.py` is the source of truth for the versions below; these tables
+are kept in sync by `tests/test_check_env.py`. Run `python scripts/check_env.py` (read-only) to
+compare the current environment: exit 0 = everything matches.
 
 ## Hardware / system
 
 | Item | Value |
 |---|---|
-| GPU | NVIDIA GeForce RTX 5060 Laptop GPU, 8151 MiB, driver 621.47 |
+| GPU | NVIDIA GeForce RTX 5060 Laptop GPU, 8151 MiB, driver 621.47, compute capability 12.0 |
 | Host | Windows 11, 16 GB RAM |
 | Linux | Ubuntu 24.04 on WSL 2 (kernel 6.18.58.1-microsoft-standard-WSL2) |
 
@@ -21,6 +25,8 @@ upgrade anything (CLAUDE.md rule 1).
 | pandas | 3.1.1 |
 | scipy | 1.18.1 |
 | pytest / pytest-cov | 9.2.0 / 7.1.0 |
+| matplotlib | 3.11.2 |
+| tqdm | 4.70.1 |
 
 ## Measurements
 

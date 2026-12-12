@@ -245,6 +245,35 @@ def test_forward_with_precomputed_graph_matches(tiny_model):
     assert all(torch.equal(a, b) for a, b in zip(reference, precomputed))
 
 
+REPEATS_AND_HOLES_BATCH = [  # width 6: forward_gnn builds the graph over any width
+    [1, 3, 1, 3, 2, 3],  # node 3 has in-edges 1->3 (count 2) and 2->3: weights 2/3 and 1/3, not 1/2
+    [5, 5, 0, 5, 6, 6],  # link across a PAD hole; the read-out node 6 has in-edges 5->6 and 6->6
+    [0, 1, 2, 3, 4, 5],
+    [0, 0, 0, 0, 0, 12],
+]
+
+
+def test_forward_gnn_same_for_both_graph_backends(tiny_cfg):
+    """
+    Given two dualview_full models with identical weights, differing only in graph_backend
+    When forward_gnn runs in eval mode on a batch with repeated transitions, self-loops and PAD holes
+    Then the outputs are bitwise equal — graph_backend is a speed setting only (phase E PLAN D1).
+    """
+    # Arrange
+    seq = torch.tensor(REPEATS_AND_HOLES_BATCH)
+    models = {}
+    for backend in ("python", "torch"):
+        torch.manual_seed(0)
+        models[backend] = SimDCLDualView(n_items=N_ITEMS, cfg=tiny_cfg.with_overrides(graph_backend=backend)).eval()
+
+    # Act
+    with torch.no_grad():
+        outputs = {backend: model.forward_gnn(seq) for backend, model in models.items()}
+
+    # Assert
+    assert torch.equal(outputs["python"], outputs["torch"])
+
+
 SRC_DIR = Path(__file__).resolve().parents[1] / "src" / "simdcl"
 DIRECT_LAST_NONZERO_CALL = re.compile(r"(?<![\w.])last_nonzero\(")
 LAST_NONZERO_DEF = "def last_nonzero(hidden: Tensor, seq: Tensor) -> Tensor:"

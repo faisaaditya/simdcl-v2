@@ -1,7 +1,8 @@
 """Summarize runner results: python scripts/summarize.py [--results results] [--include-tags smoke]
 
-Writes <results>/summary/metrics_mean_std.csv, wilcoxon.csv and thesis_vs_v2.csv. Thin CLI over
-simdcl.stats (phase B PLAN D5); no PNG, nothing under docs/.
+Writes <results>/summary/metrics_mean_std.csv, wilcoxon.csv, thesis_vs_v2.csv and
+wilcoxon_analyses.csv (phase E: the "analyses" comparisons of experiments.json, Holm family
+<dataset>/analysis). Thin CLI over simdcl.stats (phase B PLAN D5); no PNG, nothing under docs/.
 """
 
 import argparse

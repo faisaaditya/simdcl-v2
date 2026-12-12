@@ -9,6 +9,8 @@ from functools import lru_cache
 import numpy as np
 import torch
 
+from simdcl.config import GRAPH_BACKENDS
+
 
 @lru_cache(maxsize=50000)
 def session_graph(seq: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -57,8 +59,53 @@ def session_graph(seq: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray, np.ndar
     return alias, A, nodes
 
 
-def batch_graph(seq: torch.LongTensor) -> tuple[torch.LongTensor, torch.FloatTensor, torch.LongTensor]:
-    """Stack session_graph over the batch -> (alias[B, L], A[B, L, 2L], nodes[B, L]) on seq.device."""
+def batch_graph_torch(seq: torch.LongTensor) -> tuple[torch.LongTensor, torch.FloatTensor, torch.LongTensor]:
+    """Vectorized batch_graph on seq.device, bit-identical to session_graph row by row (phase E, D1).
+
+    No per-row Python loop. Node order = first occurrence; alias of PAD = nnode; nodes padded with 0;
+    transitions link non-PAD items across PAD holes (self-loops kept). Arithmetic in float32 like
+    session_graph: counts are integers < 2^24, so every sum (also scatter_add_ on CUDA) is exact,
+    and the one division per entry is IEEE float32 with zero sums replaced by 1.
+    """
+    B, L = seq.shape
+    dev = seq.device
+    nonpad = seq != 0
+    same = (seq.unsqueeze(2) == seq.unsqueeze(1)) & nonpad.unsqueeze(2) & nonpad.unsqueeze(1)  # [B, L, L]
+    pos = torch.arange(L, device=dev)
+    first = nonpad & ~(same & (pos.view(1, 1, L) < pos.view(1, L, 1))).any(2)  # first occurrence
+    node_at = first.long().cumsum(1) - 1
+    nnode = first.sum(1, keepdim=True)
+    first_pos = torch.where(same, pos.view(1, 1, L), L).min(2).values.clamp(max=L - 1)
+    alias = torch.where(nonpad, node_at.gather(1, first_pos), nnode)  # PAD -> nnode
+    nodes = torch.zeros(B, L + 1, dtype=torch.long, device=dev)
+    nodes.scatter_(1, torch.where(first, node_at, L), seq * first)  # column L is discarded
+    nodes = nodes[:, :L]  # padded with 0
+    order = torch.sort((~nonpad).int(), dim=1, stable=True).indices  # non-PAD first, order kept
+    c = alias.gather(1, order)
+    n_np = nonpad.sum(1, keepdim=True)
+    valid = pos[:-1].view(1, -1) < n_np - 1  # consecutive non-PAD items, across PAD holes
+    flat = torch.where(valid, c[:, :-1] * L + c[:, 1:], L * L)
+    uA = (torch.zeros(B, L * L + 1, dtype=torch.float32, device=dev)
+          .scatter_add_(1, flat, valid.to(torch.float32))[:, :L * L].view(B, L, L))
+    sum_in = uA.sum(1)
+    sum_in[sum_in == 0] = 1  # 0, not NaN/inf
+    sum_out = uA.sum(2)
+    sum_out[sum_out == 0] = 1
+    A = torch.zeros(B, L, 2 * L, dtype=torch.float32, device=dev)
+    A[:, :, :L] = (uA / sum_in.unsqueeze(1)).transpose(1, 2)
+    A[:, :, L:] = uA / sum_out.unsqueeze(2)
+    return alias, A, nodes
+
+
+def batch_graph(seq: torch.LongTensor, backend: str = "python") -> tuple[torch.LongTensor, torch.FloatTensor,
+                                                                          torch.LongTensor]:
+    """(alias[B, L], A[B, L, 2L], nodes[B, L]) on seq.device. backend = Config.graph_backend (phase E,
+    the single dispatch point): "python" stacks session_graph per row, "torch" = batch_graph_torch;
+    both are bit-identical."""
+    if backend == "torch":
+        return batch_graph_torch(seq)
+    if backend != "python":
+        raise ValueError(f"Unknown graph_backend {backend!r}; allowed: {GRAPH_BACKENDS}")
     graphs = [session_graph(tuple(row)) for row in seq.detach().cpu().tolist()]
     alias, A, nodes = (np.stack(parts) for parts in zip(*graphs))
     return (torch.from_numpy(alias).to(seq.device),

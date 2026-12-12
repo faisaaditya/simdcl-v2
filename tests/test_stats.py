@@ -12,8 +12,8 @@ from scipy import stats as sps
 
 from golden_record import GOLDEN_DIR, golden_files
 from simdcl.experiment import REPO_ROOT, load_experiments
-from simdcl.stats import (collect, holm, mean_std_table, paired_wilcoxon, summary_tables, thesis_vs_v2,
-                          wilcoxon_table)
+from simdcl.stats import (WILCOXON_COLUMNS, analysis_wilcoxon_table, collect, holm, mean_std_table,
+                          paired_wilcoxon, summary_tables, thesis_vs_v2, wilcoxon_table)
 
 THESIS_CSV = REPO_ROOT / "data" / "thesis_results.csv"
 N_USERS = 40
@@ -247,6 +247,177 @@ def test_unknown_baseline_name_rejected(bad_baseline):
         wilcoxon_table(_per_user({**TIER1_RUNS, **C2_RUNS}), exp)
 
 
+ANALYSIS_BASE, ANALYSIS_RUN = "trm_only", "simdcl_single"
+ANALYSIS_RUNS = {**TIER1_RUNS, (ANALYSIS_RUN, ""): -0.02}  # TIER1_RUNS has no simdcl_single
+EXP_ANALYSES = {**EXP, "analyses": [{"base": ANALYSIS_BASE, "run": ANALYSIS_RUN}]}
+ANALYSIS_COMPARISON = f"{ANALYSIS_BASE} vs {ANALYSIS_RUN}"
+ANALYSIS_FAMILY = f"{DS}/analysis"
+
+
+def _analysis_seed_mean(per_user, variant):
+    rows = per_user[(per_user["variant"] == variant) & (per_user["tag"] == "")]
+    return rows.groupby("user_idx")["ndcg@10"].mean()
+
+
+def test_analysis_table_expected_rows():
+    """
+    Given untagged trm_only and simdcl_single runs (3 seeds each) and an "analyses" block
+    When analysis_wilcoxon_table runs
+    Then one row, family ds/analysis, comparison "trm_only vs simdcl_single", equal to the paired
+    test of the two seed-mean series — the CL effect on the Transformer gets its own Holm family,
+    so the published Tier 1 p_holm values stay untouched (phase E, E2).
+    """
+    # Arrange
+    per_user = _per_user(ANALYSIS_RUNS)
+    expected = paired_wilcoxon(_analysis_seed_mean(per_user, ANALYSIS_BASE),
+                               _analysis_seed_mean(per_user, ANALYSIS_RUN))
+
+    # Act
+    table = analysis_wilcoxon_table(per_user, EXP_ANALYSES)
+
+    # Assert
+    assert list(table.columns) == WILCOXON_COLUMNS
+    assert table[["family", "dataset", "comparison"]].values.tolist() == [[ANALYSIS_FAMILY, DS, ANALYSIS_COMPARISON]]
+    row = table.iloc[0]
+    assert (row["p"], row["mean_diff"], row["n_users"]) == (expected["p"], expected["mean_diff"], expected["n_users"])
+    assert (row["n_seeds_base"], row["n_seeds_other"]) == (len(SEEDS), len(SEEDS))
+
+
+OTHER_DS = "ds2"
+
+
+def test_analysis_holm_per_dataset_family():
+    # Arrange
+    per_user = pd.concat([_per_user(ANALYSIS_RUNS), _per_user(ANALYSIS_RUNS, dataset=OTHER_DS)])
+
+    # Act
+    table = analysis_wilcoxon_table(per_user, EXP_ANALYSES)
+
+    # Assert
+    assert list(table["family"]) == [ANALYSIS_FAMILY, f"{OTHER_DS}/analysis"]
+    np.testing.assert_array_equal(table["p_holm"].to_numpy(), table["p"].to_numpy())  # family of 1
+
+
+def test_analysis_ignores_tagged_runs():
+    """
+    Given simdcl_single__x and trm_only__smoke next to the untagged runs
+    When analysis_wilcoxon_table runs
+    Then only the untagged comparison appears — the analysis family compares the Tier 1 runs, never
+    a tagged ablation or smoke run.
+    """
+    # Arrange
+    tagged = {(ANALYSIS_RUN, "x"): 0.03, (ANALYSIS_BASE, "smoke"): -0.04}
+
+    # Act
+    table = analysis_wilcoxon_table(_per_user({**ANALYSIS_RUNS, **tagged}), EXP_ANALYSES)
+
+    # Assert
+    assert list(table["comparison"]) == [ANALYSIS_COMPARISON]
+    pd.testing.assert_frame_equal(table, analysis_wilcoxon_table(_per_user(ANALYSIS_RUNS), EXP_ANALYSES))
+
+
+def test_analysis_without_block_is_empty():
+    # Act
+    table = analysis_wilcoxon_table(_per_user(ANALYSIS_RUNS), EXP)
+
+    # Assert
+    assert table.empty
+    assert list(table.columns) == WILCOXON_COLUMNS
+
+
+def test_wilcoxon_table_unchanged_by_analyses_block():
+    """
+    Given the same per-user results
+    When wilcoxon_table runs with and without an "analyses" block
+    Then both tables are equal — the block only feeds wilcoxon_analyses.csv, so wilcoxon.csv stays
+    byte-identical (SPEC-PHASE-E §1.2).
+    """
+    # Arrange
+    per_user = _per_user(ANALYSIS_RUNS)
+
+    # Act
+    with_block = wilcoxon_table(per_user, EXP_ANALYSES)
+
+    # Assert
+    pd.testing.assert_frame_equal(with_block, wilcoxon_table(per_user, EXP))
+
+
+@pytest.mark.parametrize("slot", ["base", "run"])
+@pytest.mark.parametrize("bad_name", ["trm_onyl", "simdcl_single__x"], ids=["typo", "tagged"])
+def test_analysis_unknown_name_raises(bad_name, slot):
+    """
+    Given an analyses entry whose base or run is not an untagged variant
+    When the analysis table is built
+    Then ValueError names it — a typo in run would otherwise look like a missing run and the
+    dataset would be skipped silently (phase E review M4).
+    """
+    # Arrange
+    exp = {**EXP, "analyses": [{"base": ANALYSIS_BASE, "run": ANALYSIS_RUN, slot: bad_name}]}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=bad_name):
+        analysis_wilcoxon_table(_per_user(ANALYSIS_RUNS), exp)
+
+
+SELF_PAIR = {"base": ANALYSIS_BASE, "run": ANALYSIS_BASE}
+PAIR = {"base": ANALYSIS_BASE, "run": ANALYSIS_RUN}
+
+
+@pytest.mark.parametrize("analyses, message", [
+    ([SELF_PAIR], "base and run must differ"),
+    ([PAIR, dict(PAIR)], "appears more than once"),
+], ids=["self_pair", "duplicate"])
+def test_analysis_invalid_pairs_raise(analyses, message):
+    """
+    Given an analyses entry comparing a variant with itself, or the same pair listed twice
+    When the analysis table is built
+    Then ValueError — a self pair is a meaningless test (p = 1), and a duplicate silently enlarges
+    the <dataset>/analysis Holm family and changes every p_holm in it (phase E review L2).
+    """
+    # Arrange
+    exp = {**EXP, "analyses": analyses}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=message):
+        analysis_wilcoxon_table(_per_user(ANALYSIS_RUNS), exp)
+
+
+def test_analysis_entry_missing_key_raises():
+    # Arrange
+    exp = {**EXP, "analyses": [{"base": ANALYSIS_BASE}]}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match="needs keys 'base' and 'run'"):
+        analysis_wilcoxon_table(_per_user(ANALYSIS_RUNS), exp)
+
+
+def test_analysis_skips_dataset_missing_a_run():
+    # Arrange
+    without_run = {k: v for k, v in ANALYSIS_RUNS.items() if k != (ANALYSIS_RUN, "")}
+    per_user = pd.concat([_per_user(ANALYSIS_RUNS), _per_user(without_run, dataset=OTHER_DS)])
+
+    # Act
+    table = analysis_wilcoxon_table(per_user, EXP_ANALYSES)
+
+    # Assert
+    assert list(table["dataset"]) == [DS]
+
+
+@pytest.mark.parametrize("include_tags", [(), ("smoke",)], ids=["default", "include_smoke"])
+def test_analysis_unaffected_by_include_tags(tmp_path, include_tags):
+    # Arrange
+    thesis_csv = tmp_path / "thesis.csv"
+    THESIS_ROWS.to_csv(thesis_csv, index=False)
+    _write_runs(tmp_path / "results", {**ANALYSIS_RUNS, **SMOKE_RUN})
+    expected = analysis_wilcoxon_table(_per_user(ANALYSIS_RUNS), EXP_ANALYSES)
+
+    # Act
+    tables = summary_tables(tmp_path / "results", EXP_ANALYSES, thesis_csv, include_tags=include_tags)
+
+    # Assert
+    pd.testing.assert_frame_equal(tables[ANALYSIS_FILE], expected)
+
+
 def test_tier1_p_holm_stable_when_other_tiers_added():
     """
     Given Tier 1 results for one dataset
@@ -390,6 +561,7 @@ def test_thesis_rows_not_mapped(tmp_path):
 
 SMOKE_RUN = {("trm_only", "smoke"): -0.03}
 SUMMARY_FILES = ("metrics_mean_std.csv", "wilcoxon.csv", "thesis_vs_v2.csv")
+ANALYSIS_FILE = "wilcoxon_analyses.csv"  # phase E: untagged runs only, tested separately
 
 
 def _mentions_smoke(df):
@@ -417,8 +589,8 @@ def test_smoke_runs_excluded_by_default(tmp_path, include_tags):
     expected = bool(include_tags)
     assert ("smoke" in set(runs["tag"])) == expected
     assert ("smoke" in set(per_user["tag"])) == expected
-    assert set(tables) == set(SUMMARY_FILES)
-    assert all(_mentions_smoke(df) == expected for df in tables.values())
+    assert set(tables) == set(SUMMARY_FILES) | {ANALYSIS_FILE}
+    assert all(_mentions_smoke(tables[name]) == expected for name in SUMMARY_FILES)
 
 
 def test_collect_ignores_non_run_layouts(tmp_path):
@@ -472,6 +644,7 @@ def test_summarize_writes_three_csvs(tmp_path):
     # Assert
     assert result.returncode == EXIT_OK, result.stderr
     assert all((results / "summary" / name).is_file() for name in SUMMARY_FILES)
+    assert (results / "summary" / ANALYSIS_FILE).is_file()
 
 
 def test_summary_tables_empty_results(tmp_path):
@@ -493,6 +666,7 @@ def test_summary_tables_empty_results(tmp_path):
     # Assert
     assert tables["metrics_mean_std.csv"].empty
     assert tables["wilcoxon.csv"].empty
+    assert tables[ANALYSIS_FILE].empty
     assert set(tables["thesis_vs_v2.csv"]["origin"]) == {"thesis"}
 
 

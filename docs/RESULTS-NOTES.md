@@ -165,17 +165,55 @@ diterima bila semua run yang dipilih berasal dari satu dataset (pilih dengan `--
   secara keseluruhan tidak berefek.
 - Selisih `dualview_full` vs `trm_only` tetap ada tanpa CL, sehingga fokus fase C2 adalah GNN/fusi.
 
+### Fase E — E3 backend graf torch (pengukuran 2026-12-12)
+
+- **Graf bit-identik.** `batch_graph_torch` menghasilkan `alias`, `A` dan `nodes` yang bit-identik dengan
+  `session_graph`: property test 50.000 sekuens, tabel pembagian float32, dan kasus tepi di CPU dan CUDA
+  (CUDA: 3 passed, 0 skipped), plus satu chunk di bawah `torch.autocast`.
+- **Juga di bawah setelan deterministik (CUDA).** Dengan `torch.use_deterministic_algorithms(True)` tidak
+  ada error dan hasilnya bit-identik (5.122 baris: 5 batch × 1.024 + 2 kasus tepi); begitu pula dengan flag
+  yang dipasang `Config(deterministic=True)`. Catatan: `deterministic=True` di repo ini hanya memasang
+  flag cuDNN (`train.set_seed`), bukan `use_deterministic_algorithms`.
+- **Waktu epoch −32,4% (ep1) / −32,9% (ep2)**, rata-rata 2 pasang run smoke 2 epoch, ml-1m
+  `dualview_full` seed 42, urutan python, torch, python, torch: python 186,1 / 187,5 s → torch
+  125,8 / 125,8 s per epoch. Noise antar-run backend yang sama: python_1 vs python_2 ±2,9%
+  (torch_1 vs torch_2 ≈ 0,8%: −0,82% / +0,11%). Tidak ada angka per langkah: profiler menyinkronkan GPU di
+  setiap batas segmen, jadi waktunya serial CPU + GPU, bukan langkah nyata (keputusan D6).
+- **Profiler (200 batch, komposisi saja):** graph building 21–24% langkah dengan python, 6–8% dengan
+  torch. Utilisasi GPU rata-rata selama run smoke: python ≈ 20%, torch ≈ 29%. Memori GPU puncak sama
+  (171 MiB).
+- **Metrik end-to-end** (val/test NDCG@10) berbeda antara python dan torch dalam orde yang sama dengan
+  noise antar-run backend yang sama (val NDCG@10 epoch 2: ≤ 4,46e-4 di dalam satu backend, ≤ 4,71e-4
+  antar-backend), karena `deterministic=false` di `base.json`
+  membuat run GPU tidak bit-reproducible sekalipun backend-nya sama.
+- **Kapan berlaku.** `graph_backend = "torch"` (default sejak fase E) berlaku saat graf dibangun di
+  `forward_gnn`, yaitu dengan `loader_workers = 0`, setelan semua run yang dilaporkan (semua 67 `config.json` run
+  di `results/<dataset>/<run>/seed*/`: 63 run yang dilaporkan + 4 run smoke fase E). Dengan `loader_workers > 0` percepatan hanya
+  berlaku sebagian: graf batch utama dibangun `collate_with_graph` di DataLoader dengan versi python
+  (keputusan D2), sedangkan view augmentasi dan evaluasi tetap memakai torch.
+- **D7: diabaikan, bukan ditolak.** `graph_backend` diabaikan untuk `graph_impl = "legacy"` (jalur legacy
+  selalu memakai `legacy_build_session_graph`) dan untuk varian tanpa GNN (`trm_only`,
+  `simdcl_single`). Run sebelum fase E dibangun dengan versi python; `config.json`-nya tidak punya kunci
+  `graph_backend` dan kini terbaca `"torch"`. Tidak ada dampak karena kedua graf bit-identik; run Tier 1
+  (36) dan c2 (18) tetap di-skip oleh runner (diperiksa setelah flip default).
+- **E2 selesai** (`trm_only` vs `simdcl_single`, `results/summary/wilcoxon_analyses.csv`): famili Holm
+  `<dataset>/analysis` dengan satu perbandingan per dataset (p = p_holm), terpisah dari famili Tier 1.
+  Nama famili mengikuti spec fase E; catatan backlog lama mengusulkan `1x`. Hasil: CL di single-view
+  sedikit menurunkan NDCG@10 (lfm1b r = 0,106, p = 0,0047; steam r = 0,127, p = 9,2e-5; ml-1m tidak
+  signifikan, p = 0,22); efek kecil.
+
 ### Backlog fase C
 
 Analisis dan model:
 
-- **Keputusan fusi setelah titik henti A** (fuse82 / gated / weighted), berdasarkan hasil spec T1
-  (bagian 5) dan, setelah titik henti B, hasil c2/legacy.
-- **Probe cabang:** latih ulang hanya kepala skor di atas `z_trm` / `z_gnn` yang dibekukan (encoder dan
+- **Keputusan fusi setelah titik henti A** (fuse82 / gated / weighted) — **sengaja tidak dilakukan**
+  (fase E): session graph tidak menambah informasi (c2/legacy), sehingga fusi berbobot paling baik
+  hanya menyamai `trm_only`.
+- **Probe cabang** — **ditunda** (di luar lingkup spec fase E): latih ulang hanya kepala skor di atas `z_trm` / `z_gnn` yang dibekukan (encoder dan
   embedding tidak diubah). Ini uji kualitas cabang yang lebih andal daripada `trm_direct` / `gnn_direct`,
   yang memberi skor representasi cabang terhadap embedding item yang dilatih untuk keluaran fusi
   (bagian 4).
-- **Wilcoxon `trm_only` vs `simdcl_single`** (efek CL di arsitektur TRM; belum pernah diuji, baru
+- **Selesai di fase E (E2), famili `<dataset>/analysis`; lihat di atas.** **Wilcoxon `trm_only` vs `simdcl_single`** (efek CL di arsitektur TRM; belum pernah diuji, baru
   dibandingkan lewat mean ± std). Rekomendasi: famili analitis terpisah, mis. `<dataset>/1x`, dengan
   Holm sendiri, supaya p_holm Tier 1 yang sudah dilaporkan tidak berubah. **Jangan** lewat `"baselines"`
   di Tier 1: itu menambah perbandingan ke famili `<dataset>/1`. Catatan implementasi: lookup tier
@@ -183,16 +221,29 @@ Analisis dan model:
   (`test_variant_tag_unique_across_tiers`), jadi famili `1x` perlu didefinisikan sebagai daftar pasangan
   perbandingan (mis. blok terpisah di `experiments.json`), bukan dengan mendaftarkan ulang
   `simdcl_single` sebagai run tier lain.
-- **GOAA dalam fp32** (dari fase B: fp16 autocast membuat 3,8–3,9% elemen gradien GOAA menjadi nol):
-  ukur sebelum/sesudah.
+- **GOAA dalam fp32** (dari fase B: fp16 autocast membuat 3,8–3,9% elemen gradien GOAA menjadi nol) —
+  **sengaja tidak dilakukan** (fase E): CL tidak membantu di kedua arsitektur yang memakai GOAA (dual-view:
+  tidak berefek; single-view: sedikit menurunkan NDCG@10, E2), sehingga presisi GOAA tidak diprioritaskan.
 
 Infrastruktur dan operasional:
+
+- **Temuan code review fase E yang ditunda** (2026-12-12):
+  - `graph.batch_graph_torch`: `sum[sum == 0] = 1` memakai indeks boolean, yang di CUDA memaksa sinkronisasi
+    device→host (2 per panggilan); `clamp_(min=1)` memberi hasil bit-identik tanpa sinkronisasi. Belum
+    diukur di GPU, jadi graph.py tidak diubah sekarang; ukur dulu (`torch.cuda.set_sync_debug_mode`,
+    `epoch_time`) dan jalankan ulang tes CUDA (review L3).
+  - `first_pos` membangun tensor int64 B×L×L, perantara terbesar; tidak berarti di L = 20, relevan bila
+    `seq_len` naik (`argmax` pada mask uint8 sebagai alternatif; review L4).
+  - `profile_epoch.py --checkpoint` mengabaikan `--tag` tanpa pesan; sebaiknya ditolak (review L1).
+  - `check_env.collect()` yang asli (string torch lengkap dengan sufiks build) dan `compare()` untuk kunci
+    yang tidak ada belum dites (review L12).
 
 - **Loader evaluasi bersama (code review CQ1, ditunda):** `branch_eval.evaluate_run` menyalin urutan muat
   `train.evaluate_checkpoint` (`set_seed`, `_prepare`, model, `load_state_dict`, riwayat penuh). Helper
   bersama di `train.py` akan menjamin keduanya identik, tetapi `train.py` termasuk Must NOT Modify di fase ini.
   Sementara itu penyimpangan dijaga oleh peringatan D10, test `fused` = `test.json` dan test per mode.
-- **Bottleneck CPU:** utilisasi GPU < 30%; profiling fase B: graph building 17,6% + data loading 18,2%
+- **Bottleneck CPU — ditangani di fase E (E3)** dengan session graph tervektorisasi (graph building
+  21–24% → 6–8% per langkah, epoch −32%; lihat di atas), bukan dengan precompute. Catatan lama: utilisasi GPU < 30%; profiling fase B: graph building 17,6% + data loading 18,2%
   per langkah. Precompute / cache session graph per sesi (bukan per batch) untuk menguranginya; ukur
   `epoch_time` sebelum/sesudah dan jaga golden test.
 - **Risiko fork deadlock bila `loader_workers > 0`** (fase B): pada run panjang, waspadai baris log epoch

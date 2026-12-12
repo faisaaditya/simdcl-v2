@@ -16,7 +16,7 @@ All numbers are means over seeds 42–44. Statistical tests are Wilcoxon signed-
    - On lfm1b-tracks, `dualview_full` scores −7.7% HR@10 and −7.9% NDCG@10 (rank-biserial r = −0.45, p_holm ≈ 2e-31).
    - On ml-1m, it scores −5.1% on both metrics (r = −0.15, p_holm ≈ 5e-8).
    - On Steam, the two are tied (p_holm = 0.66).
-2. **Contrastive learning has no measurable effect.** Removing the CL objective (`no_cl`) changes NDCG@10 by |r| ≤ 0.08, which is not significant on any dataset. Branch diagnostics show what CL does do: it pulls the two branch representations together (cosine 0.39–0.67 with CL, about 0 without). That makes the branches redundant without making the model more accurate.
+2. **Contrastive learning does not help.** In the dual-view model it has no measurable effect: removing the CL objective (`no_cl`) changes NDCG@10 by |r| ≤ 0.08, which is not significant on any dataset. Branch diagnostics show what CL does do: it pulls the two branch representations together (cosine 0.39–0.67 with CL, about 0 without). That makes the branches redundant without making the model more accurate. In the single-view Transformer, CL slightly *lowers* NDCG@10: `trm_only` vs `simdcl_single` gives r = 0.106 (p = 0.0047) on lfm1b-tracks and r = 0.127 (p = 9.2e-5) on Steam, and is not significant on ml-1m (p = 0.22). These are small effects. This test is its own Holm family with one comparison per dataset (so p = p_holm), separate from the Tier 1 family.
 3. **The session graph adds no information.** With v1's graph bug restored (B1), the GNN read-out never receives a graph message. That model scores the same as the one with a correct graph on all three datasets.
 4. **The v1 bugs do not explain v1's results.** Restoring B1 (graph construction) and B4 (last-position read-out under left padding) still leaves the dual-view model well below `trm_only`.
 5. **The likeliest explanation is a weak baseline from a different pipeline.** On ml-1m, the SASRec baseline used in the v1 evaluation (HR@10 0.2942) is 11.2% below the Transformer branch trained in this pipeline (0.3272). Under the same pipeline and multiple seeds, v1's margin disappears.
@@ -27,14 +27,16 @@ All numbers are means over seeds 42–44. Statistical tests are Wilcoxon signed-
 - **A reproducible experiment runner.** It refuses dirty trees, records `env.json` and `git.json`, skips finished runs, renames interrupted ones, and refuses to reuse a run directory whose config differs.
 - **A statistics layer.** It computes mean ± std over seeds, paired Wilcoxon tests per user, Holm correction per (dataset, tier) family, rank-biserial effect sizes and the share of users who gain or lose.
 - **Diagnostics.** `branch_eval` evaluates trained checkpoints with one branch removed or used directly, and reports the effective input of each branch to the fusion layer. Optional `legacy` flags reproduce the v1 bugs verbatim from the original notebook. A golden test proves the port matches the notebook's own functions.
-- **Testing.** 380 tests (99% line coverage at the last full measurement). Golden tests pin the default behaviour of every Tier 1 variant and the summary output, and every phase was checked by an independent code review.
+- **A faster session graph.** The session graph is vectorized in torch and is bit-identical to the python version (CPU and CUDA tests; the golden tests pass without re-recording). An epoch takes about 32% less time on the RTX 5060 Laptop GPU (ml-1m `dualview_full`, two pairs of runs, run-to-run noise ±2.9%; details in [docs/RESULTS.md](docs/RESULTS.md) §8). Training results on the GPU are not bit-identical between the two versions, only equal within run-to-run noise, because `deterministic` is off. `graph_backend: "torch"` is the default; `"python"` stays available.
+- **Testing.** 456 tests pass and 3 CUDA tests are skipped unless `SIMDCL_CUDA_TESTS=1` (99% line coverage, measured 2026-12-12). Golden tests pin the default behaviour of every Tier 1 variant and the summary output, and every phase was checked by an independent code review.
 
 ## Repository layout
 
 ```
 src/simdcl/        model, graph, training, evaluation, statistics, runner, profiling,
                    legacy port (legacy.py), branch diagnostics (branch_eval.py)
-scripts/           run_experiment.py, summarize.py, branch_eval.py, plot_results.py
+scripts/           run_experiment.py, summarize.py, branch_eval.py, plot_results.py,
+                   profile_epoch.py, check_env.py (read-only environment check)
 configs/           base.json (defaults), experiments.json (variants and tiers)
 data/              v1 reported results, transcribed with known inconsistencies noted
 legacy/            the original v1 notebook (read-only reference)
@@ -47,7 +49,8 @@ tests/             pytest suite, including golden files
 ```bash
 source ~/venvs/ai/bin/activate          # Python 3.12, torch 2.14.1+cu132
 
-pytest -q                               # 380 tests
+python scripts/check_env.py             # read-only; exit 0 = versions and GPU match
+pytest -q                               # 456 passed, 3 CUDA tests skipped
 
 # one run
 python scripts/run_experiment.py --dataset ml-1m --variant trm_only --seed 42 --device cuda
@@ -64,7 +67,7 @@ python scripts/plot_results.py
 
 Datasets are not included. The expected locations are configured in `configs/experiments.json`.
 
-Hardware used: an RTX 5060 Laptop GPU (8 GB) and a Ryzen 7 260 under WSL2 (Ubuntu 24.04). Training is CPU-bound: GPU utilisation stays below 30%, and the profiler attributes about 36% of each step to data loading and session-graph construction.
+Hardware used: an RTX 5060 Laptop GPU (8 GB) and a Ryzen 7 260 under WSL2 (Ubuntu 24.04). Training is CPU-bound: GPU utilisation stays below 30% (about 29% on average with the default torch session graph, about 20% with the python one; ml-1m `dualview_full`). The profiler attributes 6–8% of each step to session-graph construction with the torch backend, against 21–24% with the python one.
 
 ## Lessons learned
 
@@ -79,5 +82,9 @@ Hardware used: an RTX 5060 Laptop GPU (8 GB) and a Ryzen 7 260 under WSL2 (Ubunt
 - Fixes B2, B3, B5 and B6, AMP settings and v1's single seed were not isolated. The remaining gap to v1's reported numbers is therefore unexplained.
 - `trm_only` is a bidirectional Transformer without a causal mask, not canonical SASRec.
 - On Steam, the B4 read-out bug *improved* the Transformer branch slightly (r ≈ 0.10). One hypothesis is that, without a causal mask, the read position acts as a summary token. Pooling or a summary token is worth testing.
-- Not run: learned or weighted fusion, frozen-branch probes, and the remaining CL component ablations. The latter were deliberately skipped because CL as a whole showed no effect.
-- Precomputing session graphs would remove a large share of the CPU bottleneck.
+- Not run: learned or weighted fusion, frozen-branch probes, and the remaining CL component ablations. The latter were deliberately skipped because removing CL as a whole from the dual-view model showed no effect.
+- The faster torch session graph applies fully when the graph is built in the model's forward pass (`loader_workers = 0`, the setting of every reported run). With `loader_workers > 0` the speed-up applies only partly: the main batch's graph is built by the DataLoader with the python version, while the augmented view and evaluation still use torch.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

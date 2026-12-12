@@ -25,6 +25,7 @@
   "exclude_seen": true,
   "gnn_step": 1,
   "grad_accum_steps": 1,
+  "graph_backend": "torch",
   "graph_impl": "fixed",
   "lambda_gnn": 0.5,
   "lambda_trm": 0.5,

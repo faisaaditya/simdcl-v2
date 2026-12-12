@@ -651,3 +651,79 @@ def test_old_config_without_impl_keys_is_skipped(repo, results_root, base, exp):
 
     # Assert
     assert status == "skipped"
+
+
+PHASE_E_KEY = "graph_backend"
+
+
+def test_old_config_without_graph_backend_is_skipped(repo, results_root, base, exp):
+    """
+    Given a finished run whose config.json predates phase E (no graph_backend)
+    When run_one is called again for the same spec
+    Then it is skipped, not refused by G8 — from_json fills the key with its default, which equals
+    base.json, so no finished Tier 1 / c2 run is rerun or rejected (phase E PLAN D3).
+    """
+    # Arrange
+    run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+    config_path = run_dir(_spec(), results_root) / "config.json"
+    old_config = {k: v for k, v in json.loads(config_path.read_text()).items() if k != PHASE_E_KEY}
+    config_path.write_text(json.dumps(old_config, indent=2, sort_keys=True) + "\n")
+
+    # Act
+    status = run_one(_spec(), exp, CPU, results_root=results_root, repo=repo, base=base)
+
+    # Assert
+    assert status == "skipped"
+
+
+C2_LEGACY_OVERRIDES = {"graph_impl": "legacy", "last_index_impl": "legacy"}
+C2_LEGACY_TAG = "legacy"
+
+
+def _strip_graph_backend(spec, results_root):
+    """Rewrite a finished run's config.json as written before phase E (no graph_backend)."""
+    config_path = run_dir(spec, results_root) / "config.json"
+    old_config = {k: v for k, v in json.loads(config_path.read_text()).items() if k != PHASE_E_KEY}
+    config_path.write_text(json.dumps(old_config, indent=2, sort_keys=True) + "\n")
+
+
+def test_old_c2_legacy_config_is_skipped_after_flip(repo, results_root, base, exp):
+    """
+    Given a finished c2 run (graph_impl and last_index_impl "legacy") whose config.json has no
+    graph_backend
+    When run_one is called again for the same spec
+    Then it is skipped, not refused by G8 — with either default backend, the filled-in key equals
+    base.json, and the legacy path ignores it (phase E PLAN D3, D7 guard a; green before and after
+    the default flip).
+    """
+    # Arrange
+    spec = _spec(tag=C2_LEGACY_TAG, overrides=C2_LEGACY_OVERRIDES)
+    run_one(spec, exp, CPU, results_root=results_root, repo=repo, base=base)
+    _strip_graph_backend(spec, results_root)
+
+    # Act
+    status = run_one(spec, exp, CPU, results_root=results_root, repo=repo, base=base)
+
+    # Assert
+    assert status == "skipped"
+
+
+@pytest.mark.parametrize("variant", list(PRESETS))
+def test_old_tier1_config_is_skipped_after_flip(repo, results_root, base, exp, variant):
+    """
+    Given a finished Tier 1 run of any variant (with or without a GNN branch) whose config.json
+    has no graph_backend
+    When run_one is called again for the same spec
+    Then it is skipped — no finished Tier 1 run is rerun or refused after the default flip
+    (phase E PLAN D3, D7 guard c).
+    """
+    # Arrange
+    spec = _spec(tier="1", variant=variant)
+    run_one(spec, exp, CPU, results_root=results_root, repo=repo, base=base)
+    _strip_graph_backend(spec, results_root)
+
+    # Act
+    status = run_one(spec, exp, CPU, results_root=results_root, repo=repo, base=base)
+
+    # Assert
+    assert status == "skipped"

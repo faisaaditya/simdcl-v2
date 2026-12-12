@@ -2,7 +2,8 @@
 
 Per-user NDCG@10 is averaged over seeds, then each (variant, tag) is compared with its baselines
 (default dualview_full, no tag; per run via "baselines" in experiments.json, phase C2 PLAN D5) in
-the same dataset by a paired Wilcoxon signed-rank test.
+the same dataset by a paired Wilcoxon signed-rank test. Phase E (E2): the "analyses" pairs of
+experiments.json get their own table and Holm family <dataset>/analysis (analysis_wilcoxon_table).
 """
 
 import json
@@ -108,12 +109,62 @@ def wilcoxon_table(per_user: pd.DataFrame, exp: dict) -> pd.DataFrame:
             for b in baselines:
                 if (variant, tag) == (b, "") or (b, "") not in runs:  # itself, or baseline has no results
                     continue
-                base = runs[(b, "")]
-                shared = set(base["seed"]) & set(other["seed"])
-                res = paired_wilcoxon(_seed_mean(base, shared), _seed_mean(other, shared))
-                rows.append({"family": f"{dataset}/{tier}", "dataset": dataset,
-                             "comparison": f"{b} vs {_run_name(variant, tag)}", **res,
-                             "n_seeds_base": base["seed"].nunique(), "n_seeds_other": other["seed"].nunique()})
+                rows.append(_wilcoxon_row(f"{dataset}/{tier}", dataset, f"{b} vs {_run_name(variant, tag)}",
+                                          runs[(b, "")], other))
+    return _apply_holm(rows)
+
+
+ANALYSIS_FAMILY = "analysis"
+
+
+def _analysis_pairs(exp: dict) -> list[tuple[str, str]]:
+    """experiments.json "analyses" -> [(base, run)] of untagged variants; no block -> []. An entry
+    without "base"/"run", or a name that is not a key of exp["variants"], raises ValueError (EH2), and
+    so do base == run and a pair listed twice: either would make the Holm family size wrong
+    (phase E review L2)."""
+    pairs = []
+    for entry in exp.get("analyses", []):
+        if not {"base", "run"} <= set(entry):
+            raise ValueError(f"analyses entry {entry}: needs keys 'base' and 'run'")
+        for name in (entry["base"], entry["run"]):
+            if name not in exp["variants"]:
+                raise ValueError(f"analyses entry {entry}: {name!r} is not an untagged variant of "
+                                 f"experiments.json {sorted(exp['variants'])}")
+        pair = (entry["base"], entry["run"])
+        if pair[0] == pair[1]:
+            raise ValueError(f"analyses entry {entry}: base and run must differ")
+        if pair in pairs:
+            raise ValueError(f"analyses entry {entry}: the pair {pair} appears more than once")
+        pairs.append(pair)
+    return pairs
+
+
+def analysis_wilcoxon_table(per_user: pd.DataFrame, exp: dict) -> pd.DataFrame:
+    """Phase E (E2): the "analyses" comparisons of experiments.json (base vs run, untagged runs only)
+    per dataset, in their own Holm family <dataset>/analysis, so the tier families of wilcoxon_table
+    and their p_holm are untouched. A dataset without results for base or run is skipped. Same
+    columns, seed pairing and paired test as wilcoxon_table."""
+    pairs = _analysis_pairs(exp)
+    rows = []
+    for dataset, ds in per_user.groupby("dataset", sort=True):
+        runs = {key: g for key, g in ds.groupby(["variant", "tag"], sort=True)}
+        for base, run in pairs:
+            if (base, "") in runs and (run, "") in runs:
+                rows.append(_wilcoxon_row(f"{dataset}/{ANALYSIS_FAMILY}", dataset, f"{base} vs {run}",
+                                          runs[(base, "")], runs[(run, "")]))
+    return _apply_holm(rows)
+
+
+def _wilcoxon_row(family: str, dataset: str, comparison: str, base: pd.DataFrame, other: pd.DataFrame) -> dict:
+    """One Wilcoxon row: paired test of base − other over the seeds present in BOTH runs (code review C2)."""
+    shared = set(base["seed"]) & set(other["seed"])
+    res = paired_wilcoxon(_seed_mean(base, shared), _seed_mean(other, shared))
+    return {"family": family, "dataset": dataset, "comparison": comparison, **res,
+            "n_seeds_base": base["seed"].nunique(), "n_seeds_other": other["seed"].nunique()}
+
+
+def _apply_holm(rows: list[dict]) -> pd.DataFrame:
+    """Rows -> table with WILCOXON_COLUMNS; p_holm = Holm within each family."""
     table = pd.DataFrame(rows, columns=[c for c in WILCOXON_COLUMNS if c != "p_holm"])
     table["p_holm"] = np.nan
     for _, idx in table.groupby("family").groups.items():
@@ -194,8 +245,10 @@ def thesis_vs_v2(table: pd.DataFrame, thesis_csv: Path) -> pd.DataFrame:
 
 
 def summary_tables(results_root: Path, exp: dict, thesis_csv: Path, include_tags=()) -> dict:
-    """{csv name: DataFrame} for metrics_mean_std.csv, wilcoxon.csv, thesis_vs_v2.csv."""
+    """{csv name: DataFrame} for metrics_mean_std.csv, wilcoxon.csv, thesis_vs_v2.csv and
+    wilcoxon_analyses.csv (phase E, E2)."""
     runs, per_user = collect(results_root, include_tags=include_tags)
     table = mean_std_table(runs)
     return {"metrics_mean_std.csv": table, "wilcoxon.csv": wilcoxon_table(per_user, exp),
-            "thesis_vs_v2.csv": thesis_vs_v2(table, thesis_csv)}
+            "thesis_vs_v2.csv": thesis_vs_v2(table, thesis_csv),
+            "wilcoxon_analyses.csv": analysis_wilcoxon_table(per_user, exp)}

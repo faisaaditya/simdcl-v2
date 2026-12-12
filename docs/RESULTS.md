@@ -2,7 +2,7 @@
 
 All runs use the same pipeline. Data is split leave-last-2-out with left padding to length 20. Metrics are full-sort HR@K and NDCG@K over all items, with seen items excluded. Each configuration is run with seeds 42, 43 and 44, and the tables report mean ± standard deviation over those seeds.
 
-Statistics are paired Wilcoxon signed-rank tests on per-user NDCG@10, averaged over the seeds that both runs share. `zero_method="pratt"` is used, Holm correction is applied per (dataset, tier) family, and effect sizes are rank-biserial r. Sources: `results/summary/metrics_mean_std.csv`, `wilcoxon.csv` and `branch_eval.csv`.
+Statistics are paired Wilcoxon signed-rank tests on per-user NDCG@10, averaged over the seeds that both runs share. `zero_method="pratt"` is used, Holm correction is applied per (dataset, tier) family, and effect sizes are rank-biserial r. The single-view CL test in section 7 is a separate family per dataset (`<dataset>/analysis`), so it does not change any Tier 1 p_holm. Sources: `results/summary/metrics_mean_std.csv`, `wilcoxon.csv`, `wilcoxon_analyses.csv` and `branch_eval.csv`.
 
 Variants:
 
@@ -115,3 +115,40 @@ The remaining gap between v2 `dualview_full` and v1's dual-view model is not exp
 - possible differences in the v1 runs' configuration
 
 Further experiments were deliberately not run: learned or weighted fusion, frozen-branch probes, and the remaining CL ablations. See `docs/RESULTS-NOTES.md` (Backlog).
+
+## 7. Contrastive learning in the single-view model: `trm_only` vs `simdcl_single`
+
+Source: `results/summary/wilcoxon_analyses.csv`. Each dataset has its own Holm family `<dataset>/analysis` with one comparison, so p = p_holm. `mean_diff` is `trm_only` − `simdcl_single` in per-user NDCG@10, and r > 0 means `trm_only` is higher.
+
+| Dataset | p = p_holm | rank-biserial r | mean_diff | users better with `trm_only` / with `simdcl_single` |
+|---|---|---|---|---|
+| lfm1b-tracks | 0.0047 | 0.106 | +0.0027 | 11.4% / 9.7% |
+| ml-1m | 0.22 | 0.034 | +0.0015 | 17.5% / 16.6% |
+| steam | 9.2e-5 | 0.127 | +0.0024 | 6.9% / 6.1% |
+
+In the single-view Transformer, CL slightly lowers NDCG@10. The difference is significant on lfm1b-tracks and Steam and not on ml-1m, and the effect is small in all three. This adds a nuance to section 2: CL does not help in either architecture.
+
+## 8. Performance: vectorized session graph (phase E)
+
+`graph.batch_graph_torch` builds the SR-GNN session graph for a whole batch in torch. Its output is bit-identical to the python `session_graph`:
+- a property test on 50,000 random sequences, an exhaustive float32 division table and edge cases, on CPU and on CUDA, plus one chunk under autocast;
+- also on CUDA with `torch.use_deterministic_algorithms(True)`;
+- the golden tests pass with the torch backend without re-recording.
+
+Measured on the RTX 5060 Laptop GPU at commit `e5fe658`, on ml-1m `dualview_full`, seed 42, as 2-epoch smoke runs. The runs alternated python, torch, python, torch, with no other GPU job running.
+
+| Run | epoch 1 (s) | epoch 2 (s) | mean GPU utilisation |
+|---|---|---|---|
+| python 1 | 188.89 | 185.04 | 19.7% |
+| torch 1 | 126.34 | 125.68 | 28.8% |
+| python 2 | 183.38 | 190.00 | 19.9% |
+| torch 2 | 125.31 | 125.82 | 29.0% |
+
+- Epoch time falls by 32.4% (epoch 1) and 32.9% (epoch 2), averaged over the two pairs. Per pair: 33.1% / 32.1% and 31.7% / 33.8%.
+- Run-to-run noise with the same backend: python 1 vs python 2 ±2.9%, torch 1 vs torch 2 ≈ 0.8% (−0.82% / +0.11%).
+- Profiler (200 batches, composition only): session-graph construction takes 21–24% of a step with python and 6–8% with torch. Peak GPU memory is unchanged (171 MiB).
+- No per-step speed-up is reported, only per epoch. The profiler synchronises the GPU at every segment boundary, so its step times are serialised CPU + GPU time, not the time of a real step; epoch time is the end-to-end measurement (phase E plan D6).
+- Validation and test metrics differ between the backends by the same order as two runs with the same backend: val NDCG@10 at epoch 2 differs by at most 4.46e-4 within a backend and at most 4.71e-4 across backends. `deterministic` is off in `configs/base.json`, so GPU runs are not bit-reproducible even with the same backend.
+- The speed-up applies fully when the graph is built in the model's forward pass (`loader_workers = 0`, the setting of every reported run). With `loader_workers > 0` the speed-up applies only partly: the main batch's graph is built by the DataLoader with the python version, while the augmented view and evaluation still use torch.
+
+`graph_backend` defaults to `"torch"`. Runs finished before phase E were built with the python version. Their `config.json` has no `graph_backend` key and now reads as `"torch"`, which changes nothing because the two graphs are identical.

@@ -92,7 +92,9 @@ def collate_with_graph(samples) -> tuple:
     Used by DataLoader workers (loader_workers > 0, phase B T11); forked workers must not touch
     CUDA, so the graph is moved to the device in the main process."""
     u, seq, tgt = default_collate(samples)
-    return u, seq, tgt, batch_graph(seq)
+    # Always the python builder, whatever cfg.graph_backend says (phase E PLAN D2): this runs in
+    # DataLoader worker processes; both builders are bit-identical.
+    return u, seq, tgt, batch_graph(seq, backend="python")
 
 
 def make_loader(ds: Dataset, batch_size: int, device: torch.device, workers: int = 0) -> DataLoader:

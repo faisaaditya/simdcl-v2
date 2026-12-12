@@ -10,6 +10,7 @@
     "gnn_only": {"cl_weight": 0, "lambda_trm": 0},
     "simdcl_single": {"lambda_trm": 1.0, "lambda_gnn": 0}
   },
+  "analyses": [{"base": "trm_only", "run": "simdcl_single"}],
   "tiers": {
     "1": {"priority": 1, "datasets": ["steam", "lfm1b-tracks", "ml-1m"], "seeds": [42, 43, 44],
           "runs": [{"variant": "dualview_full"}, {"variant": "trm_only"},

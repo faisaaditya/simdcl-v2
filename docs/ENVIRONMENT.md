@@ -134,7 +134,7 @@ cause is not investigated.
 
 ### Phase E — `graph_backend` python vs torch — ml-1m, `dualview_full`, seed 42, GPU (2026-12-12)
 
-- **Code:** commit `e5fe658` (clean tree; `git.json` of every run), before the default flip, so each
+- **Code:** commit `ba23844` (clean tree; `git.json` of every run), before the default flip, so each
   run sets the backend with `--overrides`. Driver 621.47.
 - **Chain:** `local-dev/tickets/SIMDCL-V2-E/e3_chain.sh` (local, not in the repo), run with `nohup`
   after checking that no runner (`pgrep`) and no other GPU process (`nvidia-smi`) was active; log in

@@ -135,7 +135,7 @@ In the single-view Transformer, CL slightly lowers NDCG@10. The difference is si
 - also on CUDA with `torch.use_deterministic_algorithms(True)`;
 - the golden tests pass with the torch backend without re-recording.
 
-Measured on the RTX 5060 Laptop GPU at commit `e5fe658`, on ml-1m `dualview_full`, seed 42, as 2-epoch smoke runs. The runs alternated python, torch, python, torch, with no other GPU job running.
+Measured on the RTX 5060 Laptop GPU at commit `ba23844`, on ml-1m `dualview_full`, seed 42, as 2-epoch smoke runs. The runs alternated python, torch, python, torch, with no other GPU job running.
 
 | Run | epoch 1 (s) | epoch 2 (s) | mean GPU utilisation |
 |---|---|---|---|

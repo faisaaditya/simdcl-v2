@@ -201,6 +201,11 @@ diterima bila semua run yang dipilih berasal dari satu dataset (pilih dengan `--
   Nama famili mengikuti spec fase E; catatan backlog lama mengusulkan `1x`. Hasil: CL di single-view
   sedikit menurunkan NDCG@10 (lfm1b r = 0,106, p = 0,0047; steam r = 0,127, p = 9,2e-5; ml-1m tidak
   signifikan, p = 0,22); efek kecil.
+- **SHA commit setelah penulisan ulang history (2026-12-12).** History ditulis ulang untuk menghapus
+  nama kampus, kota dan pembimbing dari dua versi lama `README.md`; isi kode tidak berubah. `git.json`
+  di `results/` (tidak ter-track) masih mencatat SHA lama: `e5fe658` = `ba23844` (keempat run smoke
+  fase E). Pemetaan lain: `8301a05` = `23a2f91`, `e602440` = `c45b519`, `a94fcc4` = `06a3694`,
+  `1af02c6` = `caaac2d` (merge fase E), `c6e7765` = `378d818`. Commit sebelum `8301a05` tidak berubah.
 
 ### Backlog fase C
 

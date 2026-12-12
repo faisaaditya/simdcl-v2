@@ -1,6 +1,7 @@
 """SR-GNN session graph: alias, A_in (incoming, transposed) and A_out (B1); phase E: the vectorized
 torch backend batch_graph_torch must be bit-identical to session_graph (PLAN D1)."""
 
+import itertools
 import os
 
 import numpy as np
@@ -130,7 +131,18 @@ def test_batch_graph_shapes_and_device():
 
 # ---- phase E (E3, PLAN D1): batch_graph_torch is bit-identical to session_graph ----
 
-CUDA_TESTS = os.environ.get("SIMDCL_CUDA_TESTS") == "1" and torch.cuda.is_available()
+
+
+def _cuda_tests_enabled(opted_in: bool, cuda_available: bool) -> bool:
+    """CUDA tests run only when opted in; opting in without CUDA is an error, not a silent skip
+    (an all-skipped run exits 0 and would read like a passed CUDA proof; review M5)."""
+    if opted_in and not cuda_available:
+        raise RuntimeError("SIMDCL_CUDA_TESTS=1 but CUDA is not available")
+    return opted_in
+
+
+CUDA_TESTS = _cuda_tests_enabled(opted_in=os.environ.get("SIMDCL_CUDA_TESTS") == "1",
+                                 cuda_available=torch.cuda.is_available())
 CUDA_SKIP = pytest.mark.skipif(not CUDA_TESTS, reason="CUDA run only with SIMDCL_CUDA_TESTS=1 (pytest stays CPU)")
 DEVICES = [pytest.param("cpu", id="cpu"), pytest.param("cuda", id="cuda", marks=CUDA_SKIP)]
 PROP_L = 20  # = Config.seq_len
@@ -187,7 +199,9 @@ def _graphs_differ(expected, actual) -> str:
     with dtypes int64 / float32 / int64 and the same device; else what differs."""
     names = ("alias", "A", "nodes")
     dtypes = (torch.int64, torch.float32, torch.int64)
-    for name, dtype, exp, act in zip(names, dtypes, expected, actual):
+    if len(actual) != len(names):  # zip would stop at the shorter tuple (review L13)
+        return f"{len(actual)} outputs, expected {len(names)}"
+    for name, dtype, exp, act in zip(names, dtypes, expected, actual, strict=True):
         if act.dtype != dtype or act.device != exp.device or act.shape != exp.shape:
             return f"{name}: {act.dtype}/{act.device}/{tuple(act.shape)}"
         if dtype == torch.float32:
@@ -394,3 +408,64 @@ def test_batch_graph_unknown_backend_rejected():
     # Act / Assert
     with pytest.raises(ValueError, match="graph_backend.*'numpy'"):
         batch_graph(torch.tensor([SHORT_LEFT_PADDED]), backend="numpy")
+
+
+def test_cuda_opt_in_without_cuda_fails_loudly():
+    """
+    Given SIMDCL_CUDA_TESTS=1 on a machine where CUDA is unavailable
+    When the CUDA gate is evaluated
+    Then RuntimeError — otherwise the three CUDA tests are skipped and pytest exits 0, which reads
+    like a passed CUDA proof (phase E review M5).
+    """
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="SIMDCL_CUDA_TESTS=1"):
+        _cuda_tests_enabled(opted_in=True, cuda_available=False)
+
+
+@pytest.mark.parametrize("opted_in, cuda_available, expected", [
+    (False, False, False), (False, True, False), (True, True, True),
+], ids=["off_no_cuda", "off_with_cuda", "on_with_cuda"])
+def test_cuda_gate_runs_cuda_tests_only_when_opted_in(opted_in, cuda_available, expected):
+    # Act / Assert
+    assert _cuda_tests_enabled(opted_in=opted_in, cuda_available=cuda_available) is expected
+
+
+def test_comparator_reports_missing_outputs():
+    """
+    Given an implementation that returns fewer than the three outputs (alias, A, nodes)
+    When _graphs_differ compares it with the reference
+    Then the difference is reported — zip would otherwise stop at the shorter tuple and call two
+    matching outputs bit-identical (phase E review L13).
+    """
+    # Arrange
+    seqs = np.array([SHORT_LEFT_PADDED], dtype=np.int64)
+    expected = _reference(seqs, "cpu")
+
+    # Act
+    diff = _graphs_differ(expected, expected[:2])
+
+    # Assert
+    assert diff != ""
+
+
+SMALL_WIDTHS = range(1, 7)  # 4**6 = 4,096 sequences at the widest
+TINY_VOCAB = 4  # PAD 0 plus items 1-3: every pattern of holes, repeats and self-loops
+
+
+@pytest.mark.parametrize("width", SMALL_WIDTHS)
+def test_torch_backend_bitwise_equal_exhaustive_small_widths(width):
+    """
+    Given every sequence of the given width (1-6) over PAD and three items
+    When batch_graph_torch builds the batch graph
+    Then it is bit-identical to session_graph — widths 1 and 2 hit boundaries the L=20 property
+    test never reaches: no transitions at all (pos[:-1] empty) and the first_pos clamp at L-1
+    (phase E review M6).
+    """
+    # Arrange
+    seqs = np.array(list(itertools.product(range(TINY_VOCAB), repeat=width)), dtype=np.int64)
+
+    # Act
+    actual = batch_graph_torch(torch.from_numpy(seqs))
+
+    # Assert
+    assert _graphs_differ(_reference(seqs, "cpu"), actual) == ""

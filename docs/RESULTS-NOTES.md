@@ -165,6 +165,26 @@ diterima bila semua run yang dipilih berasal dari satu dataset (pilih dengan `--
   secara keseluruhan tidak berefek.
 - Selisih `dualview_full` vs `trm_only` tetap ada tanpa CL, sehingga fokus fase C2 adalah GNN/fusi.
 
+### Fase E — E3 backend graf torch (pengukuran 2026-12-12)
+
+- **Graf bit-identik.** `batch_graph_torch` menghasilkan `alias`, `A` dan `nodes` yang bit-identik dengan
+  `session_graph`: property test 50.000 sekuens, tabel pembagian float32, dan kasus tepi di CPU dan CUDA
+  (CUDA: 3 passed, 0 skipped), plus satu chunk di bawah `torch.autocast`.
+- **Juga di bawah setelan deterministik (CUDA).** Dengan `torch.use_deterministic_algorithms(True)` tidak
+  ada error dan hasilnya bit-identik (5.122 baris: 5 batch × 1.024 + 2 kasus tepi); begitu pula dengan flag
+  yang dipasang `Config(deterministic=True)`. Catatan: `deterministic=True` di repo ini hanya memasang
+  flag cuDNN (`train.set_seed`), bukan `use_deterministic_algorithms`.
+- **Waktu epoch −32,4% (ep1) / −32,9% (ep2)**, rata-rata 2 pasang run smoke 2 epoch, ml-1m
+  `dualview_full` seed 42, urutan python, torch, python, torch: python 186,1 / 187,5 s → torch
+  125,8 / 125,8 s per epoch. Noise antar-run backend yang sama: python_1 vs python_2 ±2,9%
+  (torch_1 vs torch_2 ≤ 0,8%).
+- **Profiler (200 batch, komposisi saja):** graph building 21–24% langkah dengan python, 6–8% dengan
+  torch. Utilisasi GPU rata-rata selama run smoke: python ≈ 20%, torch ≈ 29%. Memori GPU puncak sama
+  (171 MiB).
+- **Metrik end-to-end** (val/test NDCG@10) berbeda antara python dan torch hanya setara noise antar-run
+  backend yang sama (≤ 4,7e-4 di val NDCG@10 epoch 2), karena `deterministic=false` di `base.json`
+  membuat run GPU tidak bit-reproducible sekalipun backend-nya sama.
+
 ### Backlog fase C
 
 Analisis dan model:

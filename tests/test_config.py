@@ -311,18 +311,18 @@ TORCH_BACKEND = "torch"
 GRAPH_BACKENDS = (PYTHON_BACKEND, TORCH_BACKEND)
 
 
-def test_graph_backend_default_python():
+def test_graph_backend_default_is_torch():
     """
     Given the default Config
     When it is built
-    Then graph_backend is "python" — the torch backend becomes the default only in its own commit,
-    after the golden and CUDA bit-identity proofs (phase E PLAN D3).
+    Then graph_backend is "torch" — flipped in its own commit after the CPU/CUDA bit-identity
+    proofs and the E3 measurement (epoch time −32%); "python" stays available (phase E PLAN D3).
     """
     # Act
     cfg = Config()
 
     # Assert
-    assert cfg.graph_backend == PYTHON_BACKEND
+    assert cfg.graph_backend == TORCH_BACKEND
 
 
 @pytest.mark.parametrize("backend", GRAPH_BACKENDS)

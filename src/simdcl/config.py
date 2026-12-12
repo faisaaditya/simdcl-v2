@@ -74,7 +74,7 @@ class Config:
     loader_workers: int = 0  # phase B T11: > 0 builds the seq graph in DataLoader workers
     graph_impl: str = "fixed"  # phase C2: "legacy" = notebook session graph without alias (B1)
     last_index_impl: str = "fixed"  # phase C2: "legacy" = notebook last_nonzero (B4), both branches
-    graph_backend: str = "python"  # phase E: session graph builder, bit-identical outputs (PLAN D3, D7)
+    graph_backend: str = "torch"  # phase E: session graph builder, bit-identical outputs (PLAN D3, D7)
 
     def __post_init__(self):
         _validate(self)

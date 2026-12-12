@@ -342,10 +342,17 @@ def test_wilcoxon_table_unchanged_by_analyses_block():
     pd.testing.assert_frame_equal(with_block, wilcoxon_table(per_user, EXP))
 
 
+@pytest.mark.parametrize("slot", ["base", "run"])
 @pytest.mark.parametrize("bad_name", ["trm_onyl", "simdcl_single__x"], ids=["typo", "tagged"])
-def test_analysis_unknown_name_raises(bad_name):
+def test_analysis_unknown_name_raises(bad_name, slot):
+    """
+    Given an analyses entry whose base or run is not an untagged variant
+    When the analysis table is built
+    Then ValueError names it — a typo in run would otherwise look like a missing run and the
+    dataset would be skipped silently (phase E review M4).
+    """
     # Arrange
-    exp = {**EXP, "analyses": [{"base": bad_name, "run": ANALYSIS_RUN}]}
+    exp = {**EXP, "analyses": [{"base": ANALYSIS_BASE, "run": ANALYSIS_RUN, slot: bad_name}]}
 
     # Act / Assert
     with pytest.raises(ValueError, match=bad_name):

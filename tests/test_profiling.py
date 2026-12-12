@@ -264,17 +264,19 @@ def test_profile_epoch_rejects_graph_impl_legacy(tiny_cfg, inter_file):
 
 def test_profile_config_applies_overrides(profile_cli):
     """
-    Given --overrides {"graph_backend": "torch"}
+    Given --overrides {"graph_backend": "python"} (not the default, so the assertion can only hold
+    if the override is applied)
     When the profiling config is built from the preset
-    Then it carries the override — this is how python and torch are profiled before the default
-    flip, and the profile JSON's "config" field records it (phase E PLAN D6).
+    Then it carries the override — this is how both backends are profiled, and the profile JSON's
+    "config" field records it (phase E PLAN D6; review M3).
     """
     # Act
-    cfg = profile_cli.profile_config(PROFILE_DS, PROFILE_VARIANT, {"graph_backend": "torch"},
+    cfg = profile_cli.profile_config(PROFILE_DS, PROFILE_VARIANT, {"graph_backend": "python"},
                                      profile_cli.load_experiments())
 
     # Assert
-    assert cfg.graph_backend == "torch"
+    assert cfg.graph_backend == "python"
+    assert cfg.graph_backend != type(cfg)().graph_backend
 
 
 TYPO_OVERRIDE = {"graph_backnd": "torch"}

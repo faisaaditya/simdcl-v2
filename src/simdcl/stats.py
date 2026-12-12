@@ -119,7 +119,9 @@ ANALYSIS_FAMILY = "analysis"
 
 def _analysis_pairs(exp: dict) -> list[tuple[str, str]]:
     """experiments.json "analyses" -> [(base, run)] of untagged variants; no block -> []. An entry
-    without "base"/"run", or a name that is not a key of exp["variants"], raises ValueError (EH2)."""
+    without "base"/"run", or a name that is not a key of exp["variants"], raises ValueError (EH2), and
+    so do base == run and a pair listed twice: either would make the Holm family size wrong
+    (phase E review L2)."""
     pairs = []
     for entry in exp.get("analyses", []):
         if not {"base", "run"} <= set(entry):
@@ -128,7 +130,12 @@ def _analysis_pairs(exp: dict) -> list[tuple[str, str]]:
             if name not in exp["variants"]:
                 raise ValueError(f"analyses entry {entry}: {name!r} is not an untagged variant of "
                                  f"experiments.json {sorted(exp['variants'])}")
-        pairs.append((entry["base"], entry["run"]))
+        pair = (entry["base"], entry["run"])
+        if pair[0] == pair[1]:
+            raise ValueError(f"analyses entry {entry}: base and run must differ")
+        if pair in pairs:
+            raise ValueError(f"analyses entry {entry}: the pair {pair} appears more than once")
+        pairs.append(pair)
     return pairs
 
 

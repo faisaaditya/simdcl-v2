@@ -359,6 +359,29 @@ def test_analysis_unknown_name_raises(bad_name, slot):
         analysis_wilcoxon_table(_per_user(ANALYSIS_RUNS), exp)
 
 
+SELF_PAIR = {"base": ANALYSIS_BASE, "run": ANALYSIS_BASE}
+PAIR = {"base": ANALYSIS_BASE, "run": ANALYSIS_RUN}
+
+
+@pytest.mark.parametrize("analyses, message", [
+    ([SELF_PAIR], "base and run must differ"),
+    ([PAIR, dict(PAIR)], "appears more than once"),
+], ids=["self_pair", "duplicate"])
+def test_analysis_invalid_pairs_raise(analyses, message):
+    """
+    Given an analyses entry comparing a variant with itself, or the same pair listed twice
+    When the analysis table is built
+    Then ValueError — a self pair is a meaningless test (p = 1), and a duplicate silently enlarges
+    the <dataset>/analysis Holm family and changes every p_holm in it (phase E review L2).
+    """
+    # Arrange
+    exp = {**EXP, "analyses": analyses}
+
+    # Act / Assert
+    with pytest.raises(ValueError, match=message):
+        analysis_wilcoxon_table(_per_user(ANALYSIS_RUNS), exp)
+
+
 def test_analysis_entry_missing_key_raises():
     # Arrange
     exp = {**EXP, "analyses": [{"base": ANALYSIS_BASE}]}

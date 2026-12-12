@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 import torch
 
+import simdcl.models
 from simdcl.branch_eval import (
     BRANCH_EVAL_COLUMNS,
     MODES,
@@ -299,6 +300,40 @@ def test_evaluate_run_fused_reproduces_test_json(tiny_cfg, inter_file, tmp_path,
     for k in tiny_cfg.topks:
         assert fused[f"hr@{k}"] == pytest.approx(test["hr"][str(k)], abs=REPRODUCE_TOL)
         assert fused[f"ndcg@{k}"] == pytest.approx(test["ndcg"][str(k)], abs=REPRODUCE_TOL)
+
+
+def test_evaluate_run_legacy_uses_legacy_graph(tiny_cfg, inter_file, tmp_path, monkeypatch):
+    """
+    Given a finished legacy run (graph_impl "legacy") whose config.json has no graph_backend, as
+    written before phase E
+    When evaluate_run scores it
+    Then the legacy graph builder is used and the fixed-path batch_graph is never called — the
+    reported c2 numbers keep their notebook graph whatever the default backend (phase E PLAN D7
+    guard b; green before and after the default flip).
+    """
+    # Arrange
+    run_dir = _train_run(tiny_cfg.with_overrides(**LEGACY_OVERRIDES), inter_file, tmp_path / "results")
+    config_path = run_dir / "config.json"
+    old_config = {k: v for k, v in json.loads(config_path.read_text()).items() if k != "graph_backend"}
+    config_path.write_text(json.dumps(old_config, indent=2, sort_keys=True) + "\n")
+    calls = {"legacy": 0, "batch_graph": 0}
+
+    def spy(name, original):
+        def counting(*args, **kwargs):
+            calls[name] += 1
+            return original(*args, **kwargs)
+        return counting
+
+    monkeypatch.setattr(simdcl.models, "legacy_build_session_graph",
+                        spy("legacy", simdcl.models.legacy_build_session_graph))
+    monkeypatch.setattr(simdcl.models, "batch_graph", spy("batch_graph", simdcl.models.batch_graph))
+
+    # Act
+    evaluate_run(run_dir, inter_file, CPU)
+
+    # Assert
+    assert calls["legacy"] > 0
+    assert calls["batch_graph"] == 0
 
 
 STAT_COLUMNS = ["norm_trm", "norm_gnn", "cos_trm_gnn", "w_combine_trm", "w_combine_gnn",

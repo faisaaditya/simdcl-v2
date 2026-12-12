@@ -3,7 +3,8 @@
 Prints seconds and % of the train step per segment and writes
 results/profile/<dataset>_<variant>[__<tag>].json (segments, GOAA gradient check, config, env, git).
 --overrides '{"graph_backend": "torch"}' changes the preset config; --tag keeps such a profile from
-overwriting the untagged one (phase E PLAN D6).
+overwriting the untagged one (phase E PLAN D6). --overrides needs --tag, and an existing profile file is
+never overwritten (phase E review M1).
 With --checkpoint <best.pt> only the GOAA gradient check runs, on those weights, and is written to
 results/profile/<dataset>_<variant>_goaa_<run>.json (<run> = name of the checkpoint's run dir).
 Thin CLI over simdcl.profiling (phase B PLAN D5). Run alone on the GPU (CLAUDE.md).
@@ -50,6 +51,12 @@ def main(argv=None):
     parser.add_argument("--overrides", type=json.loads, default={}, help='JSON, e.g. \'{"graph_backend": "torch"}\'')
     parser.add_argument("--tag", default=None, help="output file suffix <dataset>_<variant>__<tag>.json")
     args = parser.parse_args(argv)
+    out = profile_path(args.dataset, args.variant, args.tag)
+    if args.checkpoint is None:  # checked before any work; a recorded profile is never replaced (review M1)
+        if args.overrides and not args.tag:
+            parser.error("--overrides needs --tag, so the untagged profile keeps its own config")
+        if out.exists():
+            parser.error(f"{out} already exists; use another --tag (or move the file away)")
 
     exp = load_experiments()
     device = torch.device(args.device)
@@ -71,7 +78,6 @@ def main(argv=None):
           f"{segments['graph_calls']} graph calls)")
     print(f"GOAA grad check: {grad_check}")
 
-    out = profile_path(args.dataset, args.variant, args.tag)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"segments": segments, "step_seconds": step,
                                "percent_of_step": {k: 100 * segments[k] / step for k in STEP_SEGMENTS},

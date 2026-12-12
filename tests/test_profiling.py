@@ -292,3 +292,59 @@ def test_profile_config_rejects_unknown_key(profile_cli):
     # Act / Assert
     with pytest.raises(ValueError, match="Unknown Config field.*graph_backnd"):
         profile_cli.profile_config(PROFILE_DS, PROFILE_VARIANT, TYPO_OVERRIDE, profile_cli.load_experiments())
+
+
+EXIT_USAGE = 2
+PYTHON_OVERRIDE = '{"graph_backend": "python"}'
+
+
+@pytest.fixture
+def no_profiling(profile_cli, monkeypatch, tmp_path):
+    """Results go to tmp_path, and reaching the experiment loader (the first real work) fails the
+    test, so a missing guard is reported at once instead of profiling a real dataset."""
+    monkeypatch.setattr(profile_cli, "RESULTS_ROOT", tmp_path)
+
+    def started(*args, **kwargs):
+        raise AssertionError("profiling started: the guard did not stop it")
+
+    monkeypatch.setattr(profile_cli, "load_experiments", started)
+
+
+def test_profile_epoch_overrides_require_tag(profile_cli, no_profiling, capsys):
+    """
+    Given --overrides without --tag
+    When profile_epoch.py starts
+    Then it exits with a usage error before any work — the profile would otherwise be written to
+    the untagged file under a config it does not describe (phase E review M1, as run_experiment).
+    """
+    # Act
+    with pytest.raises(SystemExit) as exc:
+        profile_cli.main(["--overrides", PYTHON_OVERRIDE, "--device", "cpu"])
+
+    # Assert
+    assert exc.value.code == EXIT_USAGE
+    assert "--tag" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tag", [None, PROFILE_TAG], ids=["untagged", "tagged"])
+def test_profile_epoch_refuses_to_overwrite_a_profile(profile_cli, no_profiling, capsys, tag):
+    """
+    Given a profile file that already exists at the output path (e.g. the phase B baseline)
+    When profile_epoch.py is run for the same dataset, variant and tag
+    Then it exits with a usage error naming the file and leaves the file unchanged — a recorded
+    measurement is never silently replaced (phase E review M1).
+    """
+    # Arrange
+    existing = profile_cli.profile_path(PROFILE_DS, PROFILE_VARIANT, tag)
+    existing.parent.mkdir(parents=True)
+    existing.write_text("{}\n")
+    tag_args = ["--tag", tag] if tag else []
+
+    # Act
+    with pytest.raises(SystemExit) as exc:
+        profile_cli.main(["--dataset", PROFILE_DS, "--variant", PROFILE_VARIANT, "--device", "cpu", *tag_args])
+
+    # Assert
+    assert exc.value.code == EXIT_USAGE
+    assert existing.name in capsys.readouterr().err
+    assert existing.read_text() == "{}\n"

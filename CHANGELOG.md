@@ -96,7 +96,7 @@ the backlog are in `docs/RESULTS-NOTES.md`. **Default behavior is unchanged**: t
 ### Measurements and decisions (phase B, 2026-12-05)
 
 - **Profiling** (`docs/ENVIRONMENT.md` → Profiling; ml-1m, `dualview_full`, 200 batches, GPU,
-  commit `7684e06`): % of train step — forward 30.3%, backward + optimizer 19.5%, data loading
+  commit `5196075`): % of train step — forward 30.3%, backward + optimizer 19.5%, data loading
   18.2%, graph building 17.6%, GOAA 11.3%, augmentation 3.0%.
 - **Optimization decision (D14, developer):** forward is the only segment ≥ 30% (by 0.3 points),
   but it is model compute, not overhead, so **forward is not optimized** (that T11 is cancelled).
@@ -368,7 +368,7 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
     values compare equal to a reloaded `config.json`.
 
 - `docs/ENVIRONMENT.md`: verified environment and measurements. First GPU smoke run (ml-1m,
-  `base.json` with `epochs=2`, commit `155c383`): train_loss 7.347 → 6.587 (finite),
+  `base.json` with `epochs=2`, commit `93e635f`): train_loss 7.347 → 6.587 (finite),
   epoch_time 241.7 s / 226.3 s (training + validation), `max_mem_alloc` 178.8 MB
   (0.18 of 8 GB), test HR@10 0.2022. Low GPU memory suggests a CPU-side bottleneck; not
   profiled yet (phase B). Manual checks 2–4 from the code review are tracked there.
@@ -416,7 +416,7 @@ Source: Tabel 4.2 skripsi (checked by the author against the thesis document, 20
   CUDA+AMP run, **the thesis notebook included**, therefore used a fixed φ = 0.85 for the
   negative filter (`alpha_neg`); `pos_quantile` filtering was unaffected (`s_pos` stays fp32).
   Measured on the RTX 5060 by the developer (`object_filtering` threshold, same inputs,
-  `phi_quantile` 0.7): before (a6b8016) under AMP = **0.85** (fallback), before in fp32 =
+  `phi_quantile` 0.7): before (c1d2d3d) under AMP = **0.85** (fallback), before in fp32 =
   0.0028879810, after under AMP = **0.0028848641** (= the fp32 quantile up to fp16 rounding
   of `avg_sim`). On CPU, the test's fp16 input gave 0.85 before vs 0.681 after. CPU tests
   could not see it because AMP is off on CPU (D7). Now `adaptive_phi` casts to float32 before `quantile`, falls

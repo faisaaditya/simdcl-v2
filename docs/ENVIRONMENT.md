@@ -34,7 +34,7 @@ compare the current environment: exit 0 = everything matches.
 
 - **Config:** `configs/base.json` with `epochs=2` (only difference; seed 42, batch 256,
   `amp`/`allow_tf32`/`cudnn_benchmark` true, `deterministic` false).
-- **Code:** commit `155c383` (inferred: the run started after that commit and before any
+- **Code:** commit `93e635f` (inferred: the run started after that commit and before any
   later one; the phase A code does not record the commit hash yet, the phase B runner will).
 - **Output:** `results/smoke/ml-1m/` (`metrics.csv`, `test.json`, `config.json`), not in git.
 
@@ -57,7 +57,7 @@ Notes:
 
 - **Command:** `python scripts/profile_epoch.py --dataset ml-1m --variant dualview_full --batches 200 --device cuda`
   (first step of the sequential chain in `results/phase-b-gpu.log`; no other GPU job running).
-- **Code:** commit `7684e06` (clean tree, from `results/profile/ml-1m_dualview_full.json`);
+- **Code:** commit `5196075` (clean tree, from `results/profile/ml-1m_dualview_full.json`);
   `configs/base.json` defaults, seed 42, epoch 1 learning rate. Driver 621.47.
 - **Method:** `time.perf_counter()` with `torch.cuda.synchronize()` at every segment boundary;
   `train.py` not instrumented (wrappers + GradScaler proxy, `src/simdcl/profiling.py`). `graph`
@@ -92,7 +92,7 @@ that can overlap with the GPU): graph building in the DataLoader `collate_fn` wi
 - **Command:** `python scripts/run_experiment.py --dataset ml-1m --variant <v> --seed 42
   --overrides '{"epochs": 2}' --tag smoke --device cuda`, the four variants in sequence after
   profiling (same chain, `results/phase-b-gpu.log`).
-- **Code:** commit `7684e06`, `dirty: false` (from each run's `git.json`). Output
+- **Code:** commit `5196075`, `dirty: false` (from each run's `git.json`). Output
   `results/ml-1m/<variant>__smoke/seed42/`, not in git; tag `smoke` is excluded from
   `results/summary/` by default (checked: `scripts/summarize.py` → 0 v2 rows).
 - No OOM, `train_loss` finite in every epoch of every variant.
@@ -117,7 +117,7 @@ Notes:
 - **Command:** `python scripts/run_experiment.py --dataset ml-1m --variant dualview_full --seed 42
   --overrides '{"epochs": 2, "loader_workers": N}' --tag smoke_lwN --device cuda` for N = 0, 2, 4,
   in one sequential chain (`results/phase-b-t11-gpu.log`, no other GPU job).
-- **Code:** commit `95c2e3b`, `dirty: false`. Saving = 1 − mean epoch_time / mean epoch_time (N = 0).
+- **Code:** commit `c686f61`, `dirty: false`. Saving = 1 − mean epoch_time / mean epoch_time (N = 0).
 
 | loader_workers | epoch_time ep1 / ep2 | mean | saving vs 0 | max_mem_alloc | scaler_skipped_steps | val NDCG@10 ep2 | test HR@10 / NDCG@10 |
 |---|---|---|---|---|---|---|---|
@@ -134,7 +134,7 @@ cause is not investigated.
 
 ### Phase E — `graph_backend` python vs torch — ml-1m, `dualview_full`, seed 42, GPU (2026-12-12)
 
-- **Code:** commit `ba23844` (clean tree; `git.json` of every run), before the default flip, so each
+- **Code:** commit `01eee14` (clean tree; `git.json` of every run), before the default flip, so each
   run sets the backend with `--overrides`. Driver 621.47.
 - **Chain:** `local-dev/tickets/SIMDCL-V2-E/e3_chain.sh` (local, not in the repo), run with `nohup`
   after checking that no runner (`pgrep`) and no other GPU process (`nvidia-smi`) was active; log in

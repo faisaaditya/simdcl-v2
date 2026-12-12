@@ -8,6 +8,36 @@ entry states the decision it relies on.
 
 ## [Unreleased]
 
+### Phase E: environment check, single-view CL test, torch session graph (2026-12-12)
+
+Spec: `SPEC-PHASE-E.md`; plan decisions D1–D7 are in the local phase E plan. Golden tests pass
+without re-recording, and `wilcoxon.csv` / `metrics_mean_std.csv` are byte-identical to before.
+
+- **E1 `scripts/check_env.py`** (new, read-only): prints Python, torch (with build suffix), CUDA,
+  cuDNN, GPU name and compute capability and the package versions, and exits 1 on any difference from
+  `EXPECTED`. `EXPECTED` is the source of truth for `docs/ENVIRONMENT.md` and `requirements.txt`, kept
+  in sync by tests (D4). `ENVIRONMENT.md` now lists matplotlib and tqdm too.
+- **E2 `trm_only` vs `simdcl_single`**: new `analyses` block in `configs/experiments.json` and
+  `results/summary/wilcoxon_analyses.csv` from `scripts/summarize.py`, Holm family `<dataset>/analysis`
+  separate from Tier 1, untagged runs only (D5). Existing summary tables are unchanged. CL in the
+  single-view model lowers NDCG@10 slightly (lfm1b r = 0.106, p = 0.0047; steam r = 0.127,
+  p = 9.2e-5; ml-1m p = 0.22).
+- **E3 vectorized session graph:** `graph.batch_graph_torch` builds the batch graph in torch on the
+  batch's device, bit-identical to `session_graph` (property test with 50,000 sequences, float32
+  division table, edge cases; CPU and CUDA, D1). New config key `graph_backend` (`"python"` |
+  `"torch"`) selects it through `graph.batch_graph(seq, backend)` (D2). It is ignored for
+  `graph_impl = "legacy"` and variants without a GNN (D7), and `collate_with_graph`
+  (`loader_workers > 0`) keeps the python version. `scripts/profile_epoch.py` takes `--overrides` and
+  `--tag` (D6).
+- **Default `graph_backend` is `"torch"`** (separate commit, D3). Measured on ml-1m `dualview_full`,
+  two alternating pairs: epoch time −32.4% (ep1) / −32.9% (ep2), same-backend noise ±2.9%; see
+  `docs/ENVIRONMENT.md`. Old `config.json` files without the key load with the default, and finished
+  Tier 1 and c2 runs are still skipped by the runner (G8, regression tests).
+  The migration is one-way: config files written from phase E on include `graph_backend`, and code
+  from before phase E rejects them (`Unknown Config field(s)`), so do not run an older checkout against
+  a results tree written by this version.
+- Tests: 438 passed, 3 CUDA tests skipped unless `SIMDCL_CUDA_TESTS=1`; line coverage 99%.
+
 ### Phase C2: branch diagnosis tools (2026-12-09)
 
 Plan decisions D1–D17 are in the local phase C2 plan; how to read the outputs, the spec corrections and

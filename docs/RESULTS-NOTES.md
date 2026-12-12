@@ -182,20 +182,35 @@ diterima bila semua run yang dipilih berasal dari satu dataset (pilih dengan `--
   torch. Utilisasi GPU rata-rata selama run smoke: python ≈ 20%, torch ≈ 29%. Memori GPU puncak sama
   (171 MiB).
 - **Metrik end-to-end** (val/test NDCG@10) berbeda antara python dan torch hanya setara noise antar-run
-  backend yang sama (≤ 4,7e-4 di val NDCG@10 epoch 2), karena `deterministic=false` di `base.json`
+  backend yang sama (≤ 4,71e-4 di val NDCG@10 epoch 2), karena `deterministic=false` di `base.json`
   membuat run GPU tidak bit-reproducible sekalipun backend-nya sama.
+- **Kapan berlaku.** `graph_backend = "torch"` (default sejak fase E) berlaku saat graf dibangun di
+  `forward_gnn`, yaitu dengan `loader_workers = 0`, setelan semua run yang dilaporkan (67 `config.json` di
+  `results/`). Dengan `loader_workers > 0`, `collate_with_graph` di DataLoader tetap memakai versi python
+  (keputusan D2), sehingga percepatan E3 tidak berlaku di sana.
+- **D7: diabaikan, bukan ditolak.** `graph_backend` diabaikan untuk `graph_impl = "legacy"` (jalur legacy
+  selalu memakai `legacy_build_session_graph`) dan untuk varian tanpa GNN (`trm_only`,
+  `simdcl_single`). Run sebelum fase E dibangun dengan versi python; `config.json`-nya tidak punya kunci
+  `graph_backend` dan kini terbaca `"torch"`. Tidak ada dampak karena kedua graf bit-identik; run Tier 1
+  (36) dan c2 (18) tetap di-skip oleh runner (diperiksa setelah flip default).
+- **E2 selesai** (`trm_only` vs `simdcl_single`, `results/summary/wilcoxon_analyses.csv`): famili Holm
+  `<dataset>/analysis` dengan satu perbandingan per dataset (p = p_holm), terpisah dari famili Tier 1.
+  Nama famili mengikuti spec fase E; catatan backlog lama mengusulkan `1x`. Hasil: CL di single-view
+  sedikit menurunkan NDCG@10 (lfm1b r = 0,106, p = 0,0047; steam r = 0,127, p = 9,2e-5; ml-1m tidak
+  signifikan, p = 0,22); efek kecil.
 
 ### Backlog fase C
 
 Analisis dan model:
 
-- **Keputusan fusi setelah titik henti A** (fuse82 / gated / weighted), berdasarkan hasil spec T1
-  (bagian 5) dan, setelah titik henti B, hasil c2/legacy.
-- **Probe cabang:** latih ulang hanya kepala skor di atas `z_trm` / `z_gnn` yang dibekukan (encoder dan
+- **Keputusan fusi setelah titik henti A** (fuse82 / gated / weighted) — **sengaja tidak dilakukan**
+  (fase E): session graph tidak menambah informasi (c2/legacy), sehingga fusi berbobot paling baik
+  hanya menyamai `trm_only`.
+- **Probe cabang** — **sengaja tidak dilakukan** (di luar lingkup spec fase E; tetap terbuka): latih ulang hanya kepala skor di atas `z_trm` / `z_gnn` yang dibekukan (encoder dan
   embedding tidak diubah). Ini uji kualitas cabang yang lebih andal daripada `trm_direct` / `gnn_direct`,
   yang memberi skor representasi cabang terhadap embedding item yang dilatih untuk keluaran fusi
   (bagian 4).
-- **Wilcoxon `trm_only` vs `simdcl_single`** (efek CL di arsitektur TRM; belum pernah diuji, baru
+- **Selesai di fase E (E2), famili `<dataset>/analysis`; lihat di atas.** **Wilcoxon `trm_only` vs `simdcl_single`** (efek CL di arsitektur TRM; belum pernah diuji, baru
   dibandingkan lewat mean ± std). Rekomendasi: famili analitis terpisah, mis. `<dataset>/1x`, dengan
   Holm sendiri, supaya p_holm Tier 1 yang sudah dilaporkan tidak berubah. **Jangan** lewat `"baselines"`
   di Tier 1: itu menambah perbandingan ke famili `<dataset>/1`. Catatan implementasi: lookup tier
@@ -203,8 +218,9 @@ Analisis dan model:
   (`test_variant_tag_unique_across_tiers`), jadi famili `1x` perlu didefinisikan sebagai daftar pasangan
   perbandingan (mis. blok terpisah di `experiments.json`), bukan dengan mendaftarkan ulang
   `simdcl_single` sebagai run tier lain.
-- **GOAA dalam fp32** (dari fase B: fp16 autocast membuat 3,8–3,9% elemen gradien GOAA menjadi nol):
-  ukur sebelum/sesudah.
+- **GOAA dalam fp32** (dari fase B: fp16 autocast membuat 3,8–3,9% elemen gradien GOAA menjadi nol) —
+  **sengaja tidak dilakukan** (fase E): CL tidak membantu di kedua arsitektur yang memakai GOAA (dual-view:
+  tidak berefek; single-view: sedikit menurunkan NDCG@10, E2), sehingga presisi GOAA tidak diprioritaskan.
 
 Infrastruktur dan operasional:
 
@@ -212,7 +228,8 @@ Infrastruktur dan operasional:
   `train.evaluate_checkpoint` (`set_seed`, `_prepare`, model, `load_state_dict`, riwayat penuh). Helper
   bersama di `train.py` akan menjamin keduanya identik, tetapi `train.py` termasuk Must NOT Modify di fase ini.
   Sementara itu penyimpangan dijaga oleh peringatan D10, test `fused` = `test.json` dan test per mode.
-- **Bottleneck CPU:** utilisasi GPU < 30%; profiling fase B: graph building 17,6% + data loading 18,2%
+- **Bottleneck CPU — ditangani di fase E (E3)** dengan session graph tervektorisasi (graph building
+  21–24% → 6–8% per langkah, epoch −32%; lihat di atas), bukan dengan precompute. Catatan lama: utilisasi GPU < 30%; profiling fase B: graph building 17,6% + data loading 18,2%
   per langkah. Precompute / cache session graph per sesi (bukan per batch) untuk menguranginya; ukur
   `epoch_time` sebelum/sesudah dan jaga golden test.
 - **Risiko fork deadlock bila `loader_workers > 0`** (fase B): pada run panjang, waspadai baris log epoch

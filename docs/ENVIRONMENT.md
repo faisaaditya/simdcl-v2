@@ -132,6 +132,33 @@ Decision: below the 15% threshold → **default stays `loader_workers = 0`**; no
 epoch 1 (229.6 s) is the slowest epoch measured, so ±10 s run-to-run noise is plausible; the
 cause is not investigated.
 
+### Phase E — `graph_backend` python vs torch — ml-1m, `dualview_full`, seed 42, GPU (2026-12-12)
+
+- **Code:** commit `e5fe658` (clean tree; `git.json` of every run), before the default flip, so each
+  run sets the backend with `--overrides`. Driver 621.47.
+- **Chain:** `local-dev/tickets/SIMDCL-V2-E/e3_chain.sh` (local, not in the repo), run with `nohup`
+  after checking that no runner (`pgrep`) and no other GPU process (`nvidia-smi`) was active; log in
+  `results/phase-e-e3-gpu.log`. Order: CUDA bit-identity tests
+  (`SIMDCL_CUDA_TESTS=1 pytest -q tests/test_graph.py -k cuda` → 3 passed, 0 skipped), then for
+  python, torch, python, torch:
+  - `python scripts/profile_epoch.py --dataset ml-1m --variant dualview_full --batches 200 --device cuda --overrides '{"graph_backend": "<b>"}' --tag e3_<b>_<i>`
+  - `python scripts/run_experiment.py --dataset ml-1m --variant dualview_full --seed 42 --overrides '{"epochs": 2, "graph_backend": "<b>"}' --tag smoke_e3_<b>_<i> --device cuda`,
+    with `nvidia-smi --query-gpu=utilization.gpu -l 1` sampled during the run.
+
+| Run | epoch_time ep1 (s) | epoch_time ep2 (s) | GPU util. mean | profiler: graph (s / % of step) | peak GPU mem |
+|---|---|---|---|---|---|
+| python 1 | 188.89 | 185.04 | 19.7% | 2.57 / 21.3% | 171 MiB |
+| torch 1 | 126.34 | 125.68 | 28.8% | 0.63 / 7.5% | 171 MiB |
+| python 2 | 183.38 | 190.00 | 19.9% | 2.45 / 23.6% | 171 MiB |
+| torch 2 | 125.31 | 125.82 | 29.0% | 0.48 / 6.2% | 171 MiB |
+
+Saving `1 − torch/python`: pair 1 33.1% / 32.1%, pair 2 31.7% / 33.8% (ep1 / ep2); mean 32.4% / 32.9%.
+Noise floor (same backend): python 1 vs 2 −2.9% / +2.7%, torch 1 vs 2 −0.8% / +0.1%. The profiler
+shares are of serialized time (see the phase B profiling note) and are used for composition only.
+Validation metrics differ between backends only within the same-backend noise (`deterministic: false`).
+Outputs: `results/ml-1m/dualview_full__smoke_e3_*`, `results/profile/ml-1m_dualview_full__e3_*.json`,
+`results/profile/e3_gpu_util_*.csv`; the phase B profile file was not overwritten.
+
 ### Manual checks after code review (2026-12-04)
 
 | # | Check | Status |

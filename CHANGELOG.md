@@ -36,7 +36,16 @@ without re-recording, and `wilcoxon.csv` / `metrics_mean_std.csv` are byte-ident
   The migration is one-way: config files written from phase E on include `graph_backend`, and code
   from before phase E rejects them (`Unknown Config field(s)`), so do not run an older checkout against
   a results tree written by this version.
-- Tests: 438 passed, 3 CUDA tests skipped unless `SIMDCL_CUDA_TESTS=1`; line coverage 99%.
+- **E4 docs:** MIT `LICENSE`, README License section and phase E notes, `docs/RESULTS.md` sections 7
+  (`trm_only` vs `simdcl_single`) and 8 (torch session graph), RESULTS-NOTES §6, ENVIRONMENT phase E
+  measurement.
+- **Code review fixes:** `scripts/profile_epoch.py` exits with a usage error before any work when
+  `--overrides` is given without `--tag` or when the output profile already exists, so a recorded
+  profile (such as the phase B baseline) is never replaced. `experiments.json` `analyses` entries with
+  `base == run` or a duplicated pair are rejected (the Holm family size must be exact).
+  `collate_with_graph` names `backend="python"` explicitly (no behavior change). Test hardening: the
+  CUDA opt-in fails loudly without CUDA, exhaustive small-width bit-identity, comparator length check.
+- Tests: 456 passed, 3 CUDA tests skipped unless `SIMDCL_CUDA_TESTS=1`; line coverage 99%.
 
 ### Phase C2: branch diagnosis tools (2026-12-09)
 

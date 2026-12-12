@@ -154,7 +154,8 @@ cause is not investigated.
 
 Saving `1 − torch/python`: pair 1 33.1% / 32.1%, pair 2 31.7% / 33.8% (ep1 / ep2); mean 32.4% / 32.9%.
 Noise floor (same backend): python 1 vs 2 −2.9% / +2.7%, torch 1 vs 2 −0.8% / +0.1%. The profiler
-shares are of serialized time (see the phase B profiling note) and are used for composition only.
+shares are of serialized time (see the phase B profiling note) and are used for composition only;
+for that reason no per-step speed-up is derived from them, only the per-epoch one (plan D6).
 Validation metrics differ between backends only within the same-backend noise (`deterministic: false`).
 Outputs: `results/ml-1m/dualview_full__smoke_e3_*`, `results/profile/ml-1m_dualview_full__e3_*.json`,
 `results/profile/e3_gpu_util_*.csv`; the phase B profile file was not overwritten.

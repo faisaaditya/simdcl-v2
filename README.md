@@ -27,8 +27,8 @@ All numbers are means over seeds 42–44. Statistical tests are Wilcoxon signed-
 - **A reproducible experiment runner.** It refuses dirty trees, records `env.json` and `git.json`, skips finished runs, renames interrupted ones, and refuses to reuse a run directory whose config differs.
 - **A statistics layer.** It computes mean ± std over seeds, paired Wilcoxon tests per user, Holm correction per (dataset, tier) family, rank-biserial effect sizes and the share of users who gain or lose.
 - **Diagnostics.** `branch_eval` evaluates trained checkpoints with one branch removed or used directly, and reports the effective input of each branch to the fusion layer. Optional `legacy` flags reproduce the v1 bugs verbatim from the original notebook. A golden test proves the port matches the notebook's own functions.
-- **A faster session graph.** The session graph is vectorized in torch and is bit-identical to the python version (CPU and CUDA tests; the golden tests pass without re-recording). An epoch is about 32% faster on the RTX 5060 Laptop GPU (ml-1m `dualview_full`, two pairs of runs, run-to-run noise ±2.9%). Training results on the GPU are not bit-identical between the two versions, only equal within run-to-run noise, because `deterministic` is off. `graph_backend: "torch"` is the default; `"python"` stays available.
-- **Testing.** 438 tests pass and 3 CUDA tests are skipped unless `SIMDCL_CUDA_TESTS=1` (99% line coverage, measured 2026-12-12). Golden tests pin the default behaviour of every Tier 1 variant and the summary output, and every phase was checked by an independent code review.
+- **A faster session graph.** The session graph is vectorized in torch and is bit-identical to the python version (CPU and CUDA tests; the golden tests pass without re-recording). An epoch takes about 32% less time on the RTX 5060 Laptop GPU (ml-1m `dualview_full`, two pairs of runs, run-to-run noise ±2.9%; details in [docs/RESULTS.md](docs/RESULTS.md) §8). Training results on the GPU are not bit-identical between the two versions, only equal within run-to-run noise, because `deterministic` is off. `graph_backend: "torch"` is the default; `"python"` stays available.
+- **Testing.** 456 tests pass and 3 CUDA tests are skipped unless `SIMDCL_CUDA_TESTS=1` (99% line coverage, measured 2026-12-12). Golden tests pin the default behaviour of every Tier 1 variant and the summary output, and every phase was checked by an independent code review.
 
 ## Repository layout
 
@@ -50,7 +50,7 @@ tests/             pytest suite, including golden files
 source ~/venvs/ai/bin/activate          # Python 3.12, torch 2.14.1+cu132
 
 python scripts/check_env.py             # read-only; exit 0 = versions and GPU match
-pytest -q                               # 438 passed, 3 CUDA tests skipped
+pytest -q                               # 456 passed, 3 CUDA tests skipped
 
 # one run
 python scripts/run_experiment.py --dataset ml-1m --variant trm_only --seed 42 --device cuda
@@ -83,7 +83,7 @@ Hardware used: an RTX 5060 Laptop GPU (8 GB) and a Ryzen 7 260 under WSL2 (Ubunt
 - `trm_only` is a bidirectional Transformer without a causal mask, not canonical SASRec.
 - On Steam, the B4 read-out bug *improved* the Transformer branch slightly (r ≈ 0.10). One hypothesis is that, without a causal mask, the read position acts as a summary token. Pooling or a summary token is worth testing.
 - Not run: learned or weighted fusion, frozen-branch probes, and the remaining CL component ablations. The latter were deliberately skipped because removing CL as a whole from the dual-view model showed no effect.
-- The faster torch session graph applies when the graph is built in the model's forward pass (`loader_workers = 0`, the setting of every reported run). With `loader_workers > 0`, the DataLoader builds the graph with the python version, so the speed-up does not apply there.
+- The faster torch session graph applies fully when the graph is built in the model's forward pass (`loader_workers = 0`, the setting of every reported run). With `loader_workers > 0` the speed-up applies only partly: the main batch's graph is built by the DataLoader with the python version, while the augmented view and evaluation still use torch.
 
 ## License
 

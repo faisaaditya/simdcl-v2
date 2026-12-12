@@ -177,17 +177,20 @@ diterima bila semua run yang dipilih berasal dari satu dataset (pilih dengan `--
 - **Waktu epoch −32,4% (ep1) / −32,9% (ep2)**, rata-rata 2 pasang run smoke 2 epoch, ml-1m
   `dualview_full` seed 42, urutan python, torch, python, torch: python 186,1 / 187,5 s → torch
   125,8 / 125,8 s per epoch. Noise antar-run backend yang sama: python_1 vs python_2 ±2,9%
-  (torch_1 vs torch_2 ≤ 0,8%).
+  (torch_1 vs torch_2 ≈ 0,8%: −0,82% / +0,11%). Tidak ada angka per langkah: profiler menyinkronkan GPU di
+  setiap batas segmen, jadi waktunya serial CPU + GPU, bukan langkah nyata (keputusan D6).
 - **Profiler (200 batch, komposisi saja):** graph building 21–24% langkah dengan python, 6–8% dengan
   torch. Utilisasi GPU rata-rata selama run smoke: python ≈ 20%, torch ≈ 29%. Memori GPU puncak sama
   (171 MiB).
-- **Metrik end-to-end** (val/test NDCG@10) berbeda antara python dan torch hanya setara noise antar-run
-  backend yang sama (≤ 4,71e-4 di val NDCG@10 epoch 2), karena `deterministic=false` di `base.json`
+- **Metrik end-to-end** (val/test NDCG@10) berbeda antara python dan torch dalam orde yang sama dengan
+  noise antar-run backend yang sama (val NDCG@10 epoch 2: ≤ 4,46e-4 di dalam satu backend, ≤ 4,71e-4
+  antar-backend), karena `deterministic=false` di `base.json`
   membuat run GPU tidak bit-reproducible sekalipun backend-nya sama.
 - **Kapan berlaku.** `graph_backend = "torch"` (default sejak fase E) berlaku saat graf dibangun di
-  `forward_gnn`, yaitu dengan `loader_workers = 0`, setelan semua run yang dilaporkan (67 `config.json` di
-  `results/`). Dengan `loader_workers > 0`, `collate_with_graph` di DataLoader tetap memakai versi python
-  (keputusan D2), sehingga percepatan E3 tidak berlaku di sana.
+  `forward_gnn`, yaitu dengan `loader_workers = 0`, setelan semua run yang dilaporkan (semua 67 `config.json` run
+  di `results/<dataset>/<run>/seed*/`: 63 run yang dilaporkan + 4 run smoke fase E). Dengan `loader_workers > 0` percepatan hanya
+  berlaku sebagian: graf batch utama dibangun `collate_with_graph` di DataLoader dengan versi python
+  (keputusan D2), sedangkan view augmentasi dan evaluasi tetap memakai torch.
 - **D7: diabaikan, bukan ditolak.** `graph_backend` diabaikan untuk `graph_impl = "legacy"` (jalur legacy
   selalu memakai `legacy_build_session_graph`) dan untuk varian tanpa GNN (`trm_only`,
   `simdcl_single`). Run sebelum fase E dibangun dengan versi python; `config.json`-nya tidak punya kunci
@@ -206,7 +209,7 @@ Analisis dan model:
 - **Keputusan fusi setelah titik henti A** (fuse82 / gated / weighted) — **sengaja tidak dilakukan**
   (fase E): session graph tidak menambah informasi (c2/legacy), sehingga fusi berbobot paling baik
   hanya menyamai `trm_only`.
-- **Probe cabang** — **sengaja tidak dilakukan** (di luar lingkup spec fase E; tetap terbuka): latih ulang hanya kepala skor di atas `z_trm` / `z_gnn` yang dibekukan (encoder dan
+- **Probe cabang** — **ditunda** (di luar lingkup spec fase E): latih ulang hanya kepala skor di atas `z_trm` / `z_gnn` yang dibekukan (encoder dan
   embedding tidak diubah). Ini uji kualitas cabang yang lebih andal daripada `trm_direct` / `gnn_direct`,
   yang memberi skor representasi cabang terhadap embedding item yang dilatih untuk keluaran fusi
   (bagian 4).
@@ -223,6 +226,17 @@ Analisis dan model:
   tidak berefek; single-view: sedikit menurunkan NDCG@10, E2), sehingga presisi GOAA tidak diprioritaskan.
 
 Infrastruktur dan operasional:
+
+- **Temuan code review fase E yang ditunda** (2026-12-12):
+  - `graph.batch_graph_torch`: `sum[sum == 0] = 1` memakai indeks boolean, yang di CUDA memaksa sinkronisasi
+    device→host (2 per panggilan); `clamp_(min=1)` memberi hasil bit-identik tanpa sinkronisasi. Belum
+    diukur di GPU, jadi graph.py tidak diubah sekarang; ukur dulu (`torch.cuda.set_sync_debug_mode`,
+    `epoch_time`) dan jalankan ulang tes CUDA (review L3).
+  - `first_pos` membangun tensor int64 B×L×L, perantara terbesar; tidak berarti di L = 20, relevan bila
+    `seq_len` naik (`argmax` pada mask uint8 sebagai alternatif; review L4).
+  - `profile_epoch.py --checkpoint` mengabaikan `--tag` tanpa pesan; sebaiknya ditolak (review L1).
+  - `check_env.collect()` yang asli (string torch lengkap dengan sufiks build) dan `compare()` untuk kunci
+    yang tidak ada belum dites (review L12).
 
 - **Loader evaluasi bersama (code review CQ1, ditunda):** `branch_eval.evaluate_run` menyalin urutan muat
   `train.evaluate_checkpoint` (`set_seed`, `_prepare`, model, `load_state_dict`, riwayat penuh). Helper

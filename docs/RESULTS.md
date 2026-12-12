@@ -145,9 +145,10 @@ Measured on the RTX 5060 Laptop GPU at commit `e5fe658`, on ml-1m `dualview_full
 | torch 2 | 125.31 | 125.82 | 29.0% |
 
 - Epoch time falls by 32.4% (epoch 1) and 32.9% (epoch 2), averaged over the two pairs. Per pair: 33.1% / 32.1% and 31.7% / 33.8%.
-- Run-to-run noise with the same backend: python 1 vs python 2 ±2.9%, torch 1 vs torch 2 ≤ 0.8%.
+- Run-to-run noise with the same backend: python 1 vs python 2 ±2.9%, torch 1 vs torch 2 ≈ 0.8% (−0.82% / +0.11%).
 - Profiler (200 batches, composition only): session-graph construction takes 21–24% of a step with python and 6–8% with torch. Peak GPU memory is unchanged (171 MiB).
-- Validation and test metrics differ between the backends only by as much as two runs with the same backend differ (val NDCG@10 at epoch 2 at most 4.71e-4 apart). `deterministic` is off in `configs/base.json`, so GPU runs are not bit-reproducible even with the same backend.
-- The speed-up applies when the graph is built in the model's forward pass (`loader_workers = 0`, the setting of every reported run). With `loader_workers > 0`, the DataLoader builds the graph with the python version.
+- No per-step speed-up is reported, only per epoch. The profiler synchronises the GPU at every segment boundary, so its step times are serialised CPU + GPU time, not the time of a real step; epoch time is the end-to-end measurement (phase E plan D6).
+- Validation and test metrics differ between the backends by the same order as two runs with the same backend: val NDCG@10 at epoch 2 differs by at most 4.46e-4 within a backend and at most 4.71e-4 across backends. `deterministic` is off in `configs/base.json`, so GPU runs are not bit-reproducible even with the same backend.
+- The speed-up applies fully when the graph is built in the model's forward pass (`loader_workers = 0`, the setting of every reported run). With `loader_workers > 0` the speed-up applies only partly: the main batch's graph is built by the DataLoader with the python version, while the augmented view and evaluation still use torch.
 
 `graph_backend` defaults to `"torch"`. Runs finished before phase E were built with the python version. Their `config.json` has no `graph_backend` key and now reads as `"torch"`, which changes nothing because the two graphs are identical.
